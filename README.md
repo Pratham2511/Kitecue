@@ -65,12 +65,14 @@ Desktop control depends on accessible controls, the provider's tools and the cur
 
 ## Build from source
 
-On Windows x64 with PowerShell 7, clone this repository and run the following in its root. The bootstrap script downloads a repository-local .NET 10 SDK. Fetching models downloads both quantized Whisper files. The default test script excludes live provider tests.
+On Windows x64 with PowerShell 7, clone this repository and run the following in its root. The bootstrap script downloads a repository-local .NET 10 SDK. Fetching models downloads both quantized Whisper files. The default test script excludes live provider tests. For the full offline suite install Kdenlive with FFmpeg and FFprobe in its standard Windows location and enable an English Windows speech voice. FixtureGen creates synthetic test clips in the ignored .work directory. You can skip FixtureGen and the test command if you only need to build the app.
 
 ```powershell
 ./scripts/bootstrap.ps1
 ./scripts/fetch-models.ps1 -IncludeSmallWhisper
-./scripts/test.ps1
+./scripts/build.ps1
+./.build/dotnet/dotnet.exe ./fixtures/Kitecue.FixtureGen/bin/Release/net10.0-windows/Kitecue.FixtureGen.dll
+./scripts/test.ps1 -NoBuild
 ./scripts/package.ps1
 ```
 
