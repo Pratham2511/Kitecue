@@ -1,0 +1,102 @@
+<Window x:Class="Kitecue.App.CompactControlWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Kitecue"
+ WindowStyle="None" ResizeMode="NoResize" Topmost="True" ShowActivated="False" ShowInTaskbar="False"
+ SizeToContent="Height" Width="458" Background="Transparent" AllowsTransparency="True"
+ FontFamily="Segoe UI Variable, Segoe UI" TextOptions.TextFormattingMode="Display" Foreground="#F2F7FF" FontSize="13">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="#2A3040"/>
+   <Setter Property="Foreground" Value="#E0E8F6"/><Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Padding" Value="11,6"/><Setter Property="Margin" Value="5,0,0,0"/>
+   <Setter Property="MinHeight" Value="32"/><Setter Property="MinWidth" Value="32"/>
+   <Setter Property="Template">
+    <Setter.Value><ControlTemplate TargetType="Button">
+     <Border x:Name="Surface" CornerRadius="16" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+      <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".78"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".55"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".44"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="Icon" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets"/>
+   <Setter Property="FontWeight" Value="Normal"/><Setter Property="FontSize" Value="15"/>
+   <Setter Property="Padding" Value="0"/><Setter Property="Width" Value="32"/>
+  </Style>
+ </Window.Resources>
+ <Border Background="#FA131721" CornerRadius="28" BorderBrush="#3C4558" BorderThickness="1" Padding="12,10" Margin="10">
+  <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity=".34"/></Border.Effect>
+  <StackPanel>
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+     <Button x:Name="TalkButton" Content="Start session" Background="#77E1F4" Padding="15,7" Foreground="#0D2831" ToolTip="Start voice input · Ctrl + Alt + Space"/>
+     <Button Style="{StaticResource Icon}" x:Name="MuteButton" Content="&#xE720;" ToolTip="Mute microphone" AutomationProperties.Name="Mute microphone" Visibility="Collapsed"/>
+     <Button Style="{StaticResource Icon}" x:Name="PauseButton" Content="&#xE769;" ToolTip="Pause task" AutomationProperties.Name="Pause task" Visibility="Collapsed"/>
+     <Button x:Name="ResumeButton" Content="Resume" Visibility="Collapsed"/>
+     <Button Style="{StaticResource Icon}" x:Name="StopButton" Content="&#xE71A;" Background="#47262F" Foreground="#FFA7AD" ToolTip="Stop session · Ctrl + Alt + Backspace" AutomationProperties.Name="Stop session" Visibility="Collapsed"/>
+     <Button Style="{StaticResource Icon}" x:Name="ExpandButton" Content="&#xE765;" ToolTip="Type a request" AutomationProperties.Name="Type a request"/>
+     <Button Style="{StaticResource Icon}" x:Name="MoreButton" Content="&#xE712;" Background="Transparent" ToolTip="Settings, modes and history" AutomationProperties.Name="More controls"/>
+    </StackPanel>
+    <DockPanel x:Name="Handle" Background="Transparent" Cursor="SizeAll" ToolTip="Drag to move">
+     <Grid Width="40" Height="38" Margin="0,0,9,0">
+      <Ellipse Fill="#193744"/>
+      <Path x:Name="Mark" Data="M 4,13 L 22,3 L 14,23 L 11,15 Z M 11,15 L 22,3" StrokeLineJoin="Round" Stroke="#7FE5F4" StrokeThickness="1.8" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      <StackPanel x:Name="Wave" HorizontalAlignment="Center" Orientation="Horizontal" Visibility="Collapsed"/>
+      <ProgressBar x:Name="Meter" Visibility="Collapsed" Width="1" Height="1" Opacity="0" AutomationProperties.Name="Microphone volume"/>
+     </Grid>
+     <StackPanel VerticalAlignment="Center">
+      <TextBlock x:Name="Headline" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+      <DockPanel Margin="0,1,0,0">
+       <Border x:Name="ScreenShareBadge" Visibility="Collapsed" DockPanel.Dock="Right" Margin="4,0" ToolTip="Reading window">
+        <TextBlock x:Name="ScreenShareText" FontFamily="Segoe MDL2 Assets" Text="&#xE7F4;" Foreground="#FFC68F" VerticalAlignment="Center"/>
+       </Border>
+       <TextBlock x:Name="Shortcut" FontSize="11.5" Foreground="#AAB9D1" TextTrimming="CharacterEllipsis"/>
+      </DockPanel>
+     </StackPanel>
+    </DockPanel>
+   </DockPanel>
+   <Border x:Name="Response" Background="#202633" CornerRadius="16" Padding="13,10" Margin="0,9,0,1" Visibility="Collapsed">
+    <StackPanel>
+     <TextBlock x:Name="Heard" Foreground="#8EDEED" FontSize="12" TextWrapping="Wrap" MaxHeight="50" TextTrimming="CharacterEllipsis" Margin="0,0,0,4" Visibility="Collapsed"/>
+     <ScrollViewer x:Name="ResponseScroll" MaxHeight="185" VerticalScrollBarVisibility="Auto">
+      <TextBlock x:Name="Reply" TextWrapping="Wrap" FontSize="14" LineHeight="21" AutomationProperties.LiveSetting="Polite"/>
+     </ScrollViewer>
+    </StackPanel>
+   </Border>
+   <Border x:Name="ConfirmBar" Background="#3F3226" CornerRadius="13" Padding="11" Margin="0,8,0,0" Visibility="Collapsed">
+    <StackPanel>
+     <TextBlock x:Name="ConfirmText" Foreground="#FFE0B1" TextWrapping="Wrap"/>
+     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,7,0,0">
+      <Button x:Name="ConfirmDenyBtn" Content="Deny"/><Button x:Name="ConfirmApproveBtn" Content="Approve" Background="#86DDEA" Foreground="#12232D"/>
+     </StackPanel>
+    </StackPanel>
+   </Border>
+   <StackPanel x:Name="Entry" Visibility="Collapsed" Margin="0,10,0,1">
+    <DockPanel>
+     <Button x:Name="SendButton" DockPanel.Dock="Right" Content="Send" Background="#77E1F4" Foreground="#11262D"/>
+     <TextBox x:Name="Query" Background="#262E40" Foreground="White" CaretBrush="White" BorderThickness="0" Padding="9,6" VerticalContentAlignment="Center" AutomationProperties.Name="Type a request"/>
+    </DockPanel>
+   </StackPanel>
+   <StackPanel x:Name="Options" Visibility="Collapsed" Margin="3,12,3,4">
+    <TextBlock x:Name="Mode" Foreground="#AAB9D1" TextTrimming="CharacterEllipsis"/>
+    <TextBlock x:Name="TargetAppText" Foreground="#AAB9D1" Text="Active window" TextTrimming="CharacterEllipsis" Margin="0,3,0,10"/>
+    <StackPanel Orientation="Horizontal">
+     <Button x:Name="ModeAutoBtn" Content="Auto"/><Button x:Name="ModeAskBtn" Content="Ask"/><Button x:Name="ModeShowBtn" Content="Show"/><Button x:Name="ModeDoBtn" Content="Do"/>
+    </StackPanel>
+    <StackPanel Margin="0,7,0,0" Orientation="Horizontal">
+     <Button x:Name="SettingsButton" Content="Settings"/><Button x:Name="HistoryButton" Content="History"/><Button x:Name="HideButton" Content="Hide to tray"/>
+    </StackPanel>
+   </StackPanel>
+   <Border x:Name="HistoryPanel" Background="#202633" CornerRadius="14" Padding="10" Margin="0,8,0,0" Visibility="Collapsed">
+    <ScrollViewer MaxHeight="155" VerticalScrollBarVisibility="Auto">
+     <TextBlock x:Name="HistoryText" Text="No conversation yet." Foreground="#D7DFEF" TextWrapping="Wrap" LineHeight="19"/>
+    </ScrollViewer>
+   </Border>
+  </StackPanel>
+ </Border>
+</Window>

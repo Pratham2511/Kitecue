@@ -1,0 +1,8 @@
+* text=auto
+*.cs text eol=lf
+*.ps1 text eol=crlf
+*.onnx binary
+*.png binary
+*.ico binary
+*.sln text eol=crlf
+licenses/** linguist-vendored

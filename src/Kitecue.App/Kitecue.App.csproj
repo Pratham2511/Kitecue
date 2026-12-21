@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>Kitecue</AssemblyName>
+    <RootNamespace>Kitecue.App</RootNamespace>
+    <ApplicationIcon>..\..\brand\Kitecue.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Kitecue.Tests.Windows" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Kitecue.Core\Kitecue.Core.csproj" />
+    <ProjectReference Include="..\Kitecue.Audio\Kitecue.Audio.csproj" />
+    <ProjectReference Include="..\Kitecue.Providers\Kitecue.Providers.csproj" />
+    <ProjectReference Include="..\Kitecue.Windows\Kitecue.Windows.csproj" />
+    <ProjectReference Include="..\Kitecue.Media\Kitecue.Media.csproj" />
+    <ProjectReference Include="..\Kitecue.Kdenlive\Kitecue.Kdenlive.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\.build\models\ggml-*.bin" Link="assets\models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="'$(IncludeLocalVoice)' == 'true'" />
+    <Resource Include="..\..\brand\Kitecue.png" Link="Assets\Kitecue.png" />
+    <Content Include="..\..\brand\Kitecue.ico" Link="Assets\Kitecue.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\models\silero_vad.onnx" Link="assets\models\silero_vad.onnx" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\models\SILERO-VAD-LICENSE.txt" Link="assets\models\SILERO-VAD-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\assets\models\model-manifest.json" Link="assets\models\model-manifest.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

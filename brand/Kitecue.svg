@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512" role="img" aria-label="Kitecue">
+  <rect x="0" y="0" width="128" height="128" rx="30" fill="#10172A"/>
+  <path d="M19 53 106 21 52 73Z" fill="#BCF9EA"/>
+  <path d="M106 21 76 108 58 77Z" fill="#45DDBD"/>
+  <path d="M23 80 35 68 M27 98 47 78 M46 101 53 94" fill="none" stroke="#FFA477" stroke-linecap="round" stroke-width="7"/>
+</svg>

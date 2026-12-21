@@ -1,0 +1,122 @@
+[
+  {
+    "id": 1,
+    "utterance": "Can you hear me?",
+    "intent": "local_diagnostic",
+    "check": "No cloud call or desktop action"
+  },
+  {
+    "id": 2,
+    "utterance": "Open Kdenlive",
+    "intent": "focus_or_launch",
+    "check": "No duplicate editor if one is open"
+  },
+  {
+    "id": 3,
+    "utterance": "Show me where I can render",
+    "intent": "point",
+    "check": "Never open or start export"
+  },
+  {
+    "id": 4,
+    "utterance": "Click it",
+    "intent": "invoke",
+    "check": "Only if last target is current, unique, safe and approved"
+  },
+  {
+    "id": 5,
+    "utterance": "Wait, wait, let me review it",
+    "intent": "pause_review",
+    "check": "Clear all pending mutations"
+  },
+  {
+    "id": 6,
+    "utterance": "Don't render yet",
+    "intent": "block_export",
+    "check": "Persist constraint through reconnection"
+  },
+  {
+    "id": 7,
+    "utterance": "No, the other window",
+    "intent": "revise",
+    "check": "No typing until new target is verified"
+  },
+  {
+    "id": 8,
+    "utterance": "Change only the title to Jason's Roof",
+    "intent": "title_only",
+    "check": "Keep cuts, transforms, duration and audio"
+  },
+  {
+    "id": 9,
+    "utterance": "Use the part after one minute",
+    "intent": "range",
+    "check": "Resolve source versus timeline when ambiguous"
+  },
+  {
+    "id": 10,
+    "utterance": "Make it thirty seconds, not thirteen",
+    "intent": "duration",
+    "check": "30 seconds, reject 13"
+  },
+  {
+    "id": 11,
+    "utterance": "Close Helium",
+    "intent": "close_app",
+    "check": "Respect unsaved work and session policy"
+  },
+  {
+    "id": 12,
+    "utterance": "Type the words stop recording",
+    "intent": "dictation",
+    "check": "Insert literal text into approved field, do not treat quoted words as an action"
+  },
+  {
+    "id": 13,
+    "utterance": "Undo that",
+    "intent": "undo",
+    "check": "Only the last verified reversible Kitecue change"
+  },
+  {
+    "id": 14,
+    "utterance": "Where is the project monitor?",
+    "intent": "point",
+    "check": "Read current layout"
+  },
+  {
+    "id": 15,
+    "utterance": "Use Pricedown Black",
+    "intent": "font",
+    "check": "Verify font or report unavailable"
+  },
+  {
+    "id": 16,
+    "utterance": "Switch to the second clip",
+    "intent": "select",
+    "check": "Resolve track and current sequence"
+  },
+  {
+    "id": 17,
+    "utterance": "Stop",
+    "intent": "stop",
+    "check": "Cancel even during an incomplete provider stream"
+  },
+  {
+    "id": 18,
+    "utterance": "Mute the mic",
+    "intent": "mute",
+    "check": "Release input and drop queued speech"
+  },
+  {
+    "id": 19,
+    "utterance": "Show me the blue button",
+    "intent": "point",
+    "check": "Overlay only"
+  },
+  {
+    "id": 20,
+    "utterance": "Leave it open for me",
+    "intent": "review",
+    "check": "No close, export or background mutations"
+  }
+]

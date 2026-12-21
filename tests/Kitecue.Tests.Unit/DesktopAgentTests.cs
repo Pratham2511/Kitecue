@@ -1,0 +1,242 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Kitecue.Core;
+using Xunit;
+
+namespace Kitecue.Tests.Unit;
+
+public sealed class DesktopAgentTests
+{
+    [Fact]
+    public void ModeInference_DistinguishesAskShowAndDo()
+    {
+        Assert.Equal(AssistantMode.Show, DesktopAgentOrchestrator.InferMode("Show me where I can change this setting.", null));
+        Assert.Equal(AssistantMode.Show, DesktopAgentOrchestrator.InferMode("Where is Save As?", null));
+        Assert.Equal(AssistantMode.Do, DesktopAgentOrchestrator.InferMode("Open Notepad and write a professional leave application.", null));
+        Assert.Equal(AssistantMode.Do, DesktopAgentOrchestrator.InferMode("Calculate 18 percent of 4,750 using Calculator.", null));
+        Assert.Equal(AssistantMode.Do, DesktopAgentOrchestrator.InferMode("Make this text more professional.", null));
+        Assert.Equal(AssistantMode.Do, DesktopAgentOrchestrator.InferMode("Select the second option.", null));
+        Assert.Equal(AssistantMode.Do, DesktopAgentOrchestrator.InferMode("Go back to the previous window.", null));
+        Assert.Equal(AssistantMode.Ask, DesktopAgentOrchestrator.InferMode("What is the capital of Japan?", null));
+        Assert.Equal(AssistantMode.Ask, DesktopAgentOrchestrator.InferMode("Explain how DNS works", null));
+        // Manual override takes priority
+        Assert.Equal(AssistantMode.Show, DesktopAgentOrchestrator.InferMode("Click Submit", AssistantMode.Show));
+    }
+
+    [Fact]
+    public void ToolRegistry_RejectsUnknownTools_UnknownArgs_OutOfRangeCoords_AndMutatingInShowMode()
+    {
+        Assert.False(DesktopToolRegistry.ValidateArguments("run_shell", "{}", AssistantMode.Do, true).IsValid);
+        Assert.False(DesktopToolRegistry.ValidateArguments("click_element", "{\"extra\":1}", AssistantMode.Do, true).IsValid);
+        Assert.False(DesktopToolRegistry.ValidateArguments("click_element", "{\"norm_x\":1.5,\"norm_y\":0.5}", AssistantMode.Do, true).IsValid);
+        Assert.False(DesktopToolRegistry.ValidateArguments("click_element", "{\"element_id\":\"e1\"}", AssistantMode.Show, true).IsValid);
+        Assert.False(DesktopToolRegistry.ValidateArguments("capture_window", "{}", AssistantMode.Do, visionCapable: false).IsValid);
+        Assert.True(DesktopToolRegistry.ValidateArguments("point_to_element", "{\"element_id\":\"e1\"}", AssistantMode.Show, false).IsValid);
+        Assert.True(DesktopToolRegistry.ValidateArguments("set_text", "{\"element_id\":\"e2\",\"text\":\"hello\"}", AssistantMode.Do, false).IsValid);
+    }
+
+    [Fact]
+    public void Policy_ThreeSessionModes_AndConsequentialConfirmationGuards()
+    {
+        var policy = new AuthorityPolicy();
+        var clock = new FakeClock();
+        var reducer = new SessionReducer(clock);
+        var snap = reducer.GetSnapshot();
+        var notepad = new WindowIdentity(10, 100, clock.UtcNow, "Notepad", "Notes.txt - Notepad", new RectD(0, 0, 800, 600), true, false);
+        var unsaved = notepad with { Title = "*Notes.txt - Notepad" };
+        var mailWin = notepad with { ProcessName = "msedge", Title = "Inbox - Edge" };
+        var sendBtn = new UiElementInfo("e5", "Button", "Send", "sendBtn", new RectD(10, 10, 60, 30), true, false, false, false, null, ["Invoke"], 1);
+        var pwBox = new UiElementInfo("e6", "Edit", "Password", "pwd", new RectD(10, 50, 120, 30), true, false, true, true, null, ["Value"], 1);
+
+        // 1. ViewOnly blocks routine mutations
+        policy.SetPermissionMode(SessionPermissionMode.ViewOnly);
+        Assert.False(policy.EvaluateDesktopTool("click_element", null, notepad, null, snap).Allowed);
+        Assert.True(policy.EvaluateDesktopTool("point_to_element", null, notepad, null, snap).Allowed);
+
+        // 2. SelectedApps allows only selected apps
+        policy.SetPermissionMode(SessionPermissionMode.SelectedApps, ["Notepad"]);
+        Assert.True(policy.EvaluateDesktopTool("set_text", "hi", notepad, null, snap).Allowed);
+        Assert.False(policy.EvaluateDesktopTool("click_element", null, mailWin, null, snap).Allowed);
+
+        // 3. AllowRoutineAcrossApps allows routine actions across apps without prompts...
+        policy.SetPermissionMode(SessionPermissionMode.AllowRoutineAcrossApps);
+        Assert.True(policy.EvaluateDesktopTool("click_element", null, mailWin, null, snap).Allowed);
+
+        // ...but ALWAYS requires explicit confirmation for consequential actions & ALWAYS refuses password fields!
+        var sendDec = policy.EvaluateDesktopTool("click_element", null, mailWin, sendBtn, snap);
+        Assert.False(sendDec.Allowed);
+        Assert.True(sendDec.RequiresFreshConfirmation);
+
+        var closeUnsaved = policy.EvaluateDesktopTool("close_window", null, unsaved, null, snap);
+        Assert.False(closeUnsaved.Allowed);
+        Assert.True(closeUnsaved.RequiresFreshConfirmation);
+
+        var permDel = policy.EvaluateDesktopTool("press_hotkey", "Shift+Delete", notepad, null, snap);
+        Assert.False(permDel.Allowed);
+        Assert.True(permDel.RequiresFreshConfirmation);
+
+        var pwDec = policy.EvaluateDesktopTool("set_text", "secret", notepad, pwBox, snap);
+        Assert.False(pwDec.Allowed);
+        Assert.False(pwDec.RequiresFreshConfirmation);
+    }
+
+    [Fact]
+    public void HotkeyParser_ParsesCommonShortcuts_AndRejectsInvalidKeys()
+    {
+        Assert.True(DesktopAgentOrchestrator.TryParseHotkey("Ctrl+Shift+T", out var vks, out _));
+        Assert.Equal([0x11, 0x10, 0x54], vks);
+        Assert.False(DesktopAgentOrchestrator.TryParseHotkey("Ctrl+InvalidKeyName", out _, out _));
+    }
+
+    [Fact]
+    public async Task Orchestrator_BoundsRepeatedFailures_AndDetectsUnchangedState()
+    {
+        var clock = new FakeClock();
+        var win = new WindowIdentity(55, 500, clock.UtcNow, "TestApp", "Test Window", new RectD(0, 0, 600, 400), true, false);
+        var uia = new StubUia(win);
+        var input = new StubInput();
+        var overlay = new StubOverlay();
+        var reducer = new SessionReducer(clock);
+        var policy = new AuthorityPolicy();
+        policy.SetPermissionMode(SessionPermissionMode.AllowRoutineAcrossApps);
+        var observer = new DesktopObservationService(uia, null, overlay, reducer);
+        var orchestrator = new DesktopAgentOrchestrator(
+            uia, input, new StubLauncher(win), overlay, observer, policy, reducer,
+            new AgentConversationMemory(), new InterruptionController(),
+            () => [new MonitorInfo("M1", new RectD(0, 0, 1920, 1080), new RectD(0, 0, 1920, 1040), 96, 96, true)],
+            clock);
+
+        var caps = new ModelCapabilityProfile("stub", "m",
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.Unavailable,
+            CapabilityStatus.VerifiedForRole, "text+tools");
+
+        // Model keeps issuing a bad element_id -> must halt after 3 identical failures (no infinite loop!)
+        var badLoopProvider = new RepeatingToolProvider("click_element", "{\"element_id\":\"e999\"}");
+        var res = await orchestrator.RunTaskAsync(badLoopProvider, "m", caps, "Click missing button",
+            budget: new DesktopAgentBudget(MaxActionsPerTask: 20, MaxProviderRequests: 10),
+            externalCt: TestContext.Current.CancellationToken);
+
+        Assert.False(res.Succeeded);
+        Assert.Equal(DesktopAgentState.Error, res.FinalState);
+        Assert.Contains("3 identical unsuccessful attempts", res.Reply);
+        Assert.True(res.Metrics.ProviderRequests <= 4);
+    }
+
+    [Theory]
+    [InlineData("finish_task", "{\"summary\":\"All done\",\"verified\":true}")]
+    [InlineData("insert_text", "{\"element_id\":\"e2\",\"text\":\"test\"}")]
+    [InlineData("set_text", "{\"element_id\":\"e2\",\"text\":\"test\"}")]
+    [InlineData("insert_text", "{\"element_id\":\"missing\",\"text\":\"test\"}")]
+    [InlineData("click_element", "{\"element_id\":\"e1\"}")]
+    [InlineData("plain", "{}")]
+    [InlineData("race", "{}")]
+    [InlineData("privacy", "{}")]
+    public async Task EvidenceAndCancellation(string tool, string json)
+    {
+        var clock = new FakeClock();
+        var win = new WindowIdentity(55, 500, clock.UtcNow, "TestApp", "Test Window", new RectD(0, 0, 600, 400), true, false);
+        var uia = new StubUia(win);
+        var input = new StubInput();
+        var overlay = new StubOverlay();
+        var reducer = new SessionReducer(clock);
+        var policy = new AuthorityPolicy();
+        policy.SetPermissionMode(SessionPermissionMode.AllowRoutineAcrossApps);
+        var observer = new DesktopObservationService(uia, null, overlay, reducer);
+        var orchestrator = new DesktopAgentOrchestrator(
+            uia, input, new StubLauncher(win), overlay, observer, policy, reducer,
+            new AgentConversationMemory(), new InterruptionController(),
+            () => [new MonitorInfo("M1", new RectD(0, 0, 1920, 1080), new RectD(0, 0, 1920, 1040), 96, 96, true)],
+            clock);
+
+        var caps = new ModelCapabilityProfile("stub", "m",
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.Unavailable,
+            CapabilityStatus.VerifiedForRole, "text+tools");
+
+
+        var scripted = new RepeatingToolProvider(tool,json);
+        if (tool=="race") scripted.BeforeReply = () => orchestrator.Interruption.Stop("cancelled");
+        var result = await orchestrator.RunTaskAsync(scripted, "m",caps,tool=="privacy"?"How tall is a giraffe?":"Click OK",
+            budget:new DesktopAgentBudget(4,4,15),externalCt:TestContext.Current.CancellationToken);
+        if(tool=="privacy")
+        {
+            Assert.DoesNotContain("Test Window",scripted.LastPrompt);
+            Assert.DoesNotContain("Other private title",scripted.LastPrompt);
+            return;
+        }
+        Assert.False(result.Succeeded);
+        Assert.False(result.Verified);
+        Assert.Equal(0,input.Typed);
+        Assert.Equal(tool=="click_element"?1:0,uia.Invocations);
+        if(tool=="race") Assert.True(result.Cancelled);
+    }
+
+    private sealed class StubUia(WindowIdentity win) : IUiaBroker
+    {
+        public Task<WindowIdentity?> GetForegroundWindowAsync(CancellationToken ct) => Task.FromResult<WindowIdentity?>(win);
+        public Task<IReadOnlyList<WindowIdentity>> ListTopLevelWindowsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<WindowIdentity>>([win,win with { Title="Other private title" }]);
+        public Task<UiObservation?> ObserveWindowAsync(WindowIdentity w, long id, CancellationToken ct) =>
+            Task.FromResult<UiObservation?>(new UiObservation(id, DateTimeOffset.UtcNow, TimeSpan.Zero, w,
+                [new UiElementInfo("e1", "Button", "OK", "okBtn", new RectD(20, 20, 80, 30), true, false, false, false, null, ["Invoke"], 1),
+                 new UiElementInfo("e2","Edit","Fixture","edit",new RectD(40,60,100,30),true,false,false,false,"",["Value"],1)], false, null));
+        public int Invocations;
+        public Task<bool> InvokeAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) { Invocations++; return Task.FromResult(true); }
+        public Task<bool> SetValueAsync(WindowIdentity w, UiElementInfo t, string v, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> ToggleAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> SelectAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> ScrollAsync(WindowIdentity w, UiElementInfo t, int v, CancellationToken ct) => Task.FromResult(true);
+        public Task<string?> ReadElementValueOrNameAsync(WindowIdentity w, string a, CancellationToken ct) => Task.FromResult<string?>("OK");
+        public Task<bool> FocusWindowAsync(WindowIdentity w, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> HitTestPointBelongsToWindowAsync(PointD p, WindowIdentity w, CancellationToken ct) => Task.FromResult(false);
+        public void Dispose() { }
+    }
+
+    private sealed class StubInput : IInput
+    {
+        public Task<bool> ClickAsync(PointD p, CancellationToken ct) => Task.FromResult(true);
+        public int Typed;
+        public Task<bool> TypeTextAsync(string t, CancellationToken ct) { Typed++; return Task.FromResult(true); }
+        public Task<bool> SendHotkeyAsync(IReadOnlyList<ushort> k, CancellationToken ct) => Task.FromResult(true);
+        public void ReleaseAllOwnedInput() { }
+    }
+
+    private sealed class StubOverlay : IOverlayPresenter
+    {
+        public void ShowHighlight(RectD r, string l, bool a, PointerSpeed s) { }
+        public void PulseTarget(RectD r, string l) { }
+        public void ClearAnnotations() { }
+        public IReadOnlyList<RectD> GetOverlayBoundsPx() => [];
+    }
+
+    private sealed class StubLauncher(WindowIdentity win) : IAppLauncher
+    {
+        public IReadOnlyList<InstalledApp> DiscoverApps() => [];
+        public Task<WindowIdentity?> FocusOrLaunchAsync(string q, IUiaBroker u, CancellationToken ct) => Task.FromResult<WindowIdentity?>(win);
+    }
+
+    private sealed class RepeatingToolProvider(string name, string args) : IModelProvider
+    {
+        private int _n;
+        public Action? BeforeReply;
+        public string LastPrompt = "";
+        public string ProviderId => "stub";
+        public string DisplayName => "Stub";
+        public Task<IReadOnlyList<ProviderModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<ProviderModelInfo>>([]);
+        public Task<CapabilityProbeResult> ProbeCapabilityAsync(string m, ModelRole r, CancellationToken ct) => Task.FromResult(new CapabilityProbeResult(r, CapabilityStatus.VerifiedForRole, "ok", 1));
+        public async IAsyncEnumerable<ProviderStreamEvent> StreamTurnAsync(ProviderTurnRequest r, [EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            LastPrompt = string.Join(" ", r.Messages.Select(m=>m.Text));
+            BeforeReply?.Invoke();
+            if(name is "privacy" or "plain") yield return new ProviderStreamEvent("text", TextDelta:"All done");
+            else if(name=="race") yield return new ProviderStreamEvent("tool_call",ToolCallId:"r",ToolName:"click_element",ToolArgumentsJson:"{\"element_id\":\"e1\"}");
+            else if(name=="click_element" && _n>0 && args.Contains("\"e1\""))
+                yield return new ProviderStreamEvent("tool_call",ToolCallId:"end",ToolName:"finish_task",ToolArgumentsJson:"{\"summary\":\"OK\",\"verified\":true}");
+            else yield return new ProviderStreamEvent("tool_call", ToolCallId: $"c{++_n}", ToolName: name, ToolArgumentsJson: args);
+            yield return new ProviderStreamEvent("done");
+        }
+    }
+}

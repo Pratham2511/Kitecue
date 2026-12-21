@@ -1,0 +1,24 @@
+Kitecue 0.5.1 • Windows x64
+
+Third-party components remain under their respective licenses. Copyright
+notices and terms are in licenses/ and assets/models/SILERO-VAD-LICENSE.txt.
+
+Local speech
+  NAudio (MIT) https://github.com/naudio/NAudio
+  Silero VAD (MIT) https://github.com/snakers4/silero-vad
+  ONNX Runtime (MIT) https://github.com/microsoft/onnxruntime
+  Whisper.net (MIT) https://github.com/sandrohanea/whisper.net
+  whisper.cpp (MIT) https://github.com/ggml-org/whisper.cpp
+  Whisper model weights (MIT) https://github.com/openai/whisper
+  The portable release bundles quantized Base English and Small weights
+  from https://huggingface.co/ggerganov/whisper.cpp, plus Silero VAD.
+
+Windows integration
+  FlaUI and Interop.UIAutomationClient (MIT) https://github.com/FlaUI/FlaUI
+  Microsoft .NET 10, Windows Desktop, System.Speech and associated runtime
+  libraries (MIT) https://github.com/dotnet/runtime
+  Microsoft IdentityModel (MIT) https://github.com/AzureAD/azure-activedirectory-identitymodel-extensions-for-dotnet
+
+The source lock files identify exact dependencies. Windows, Kdenlive,
+FFmpeg and online AI services are separate products. Service use is subject
+to provider terms. This portable community build is unsigned.
