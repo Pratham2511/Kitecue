@@ -21,18 +21,18 @@ internal static class VoiceTurn
             throw new InvalidOperationException("Speech model missing or damaged. Choose an installed model in Settings or restore the full app folder.");
 
         using var vad = new SileroVadEngine(Path.Combine(models, "silero_vad.onnx"));
-        var detector = new SpeechSegmenter(vad, minSpeechMs: 100, trailingSilenceMs: release.CanBeCanceled ? 65000 : Math.Clamp(settings.SpeechPauseMs,900,2200), maxUtteranceMs: 60000);
+        var detector = new SpeechSegmenter(vad, minSpeechMs: 160, trailingSilenceMs: release.CanBeCanceled ? 65000 : Math.Clamp(settings.SpeechPauseMs, 900, 2200), maxUtteranceMs: 60000, minVoicedRms: 0.008f);
         float[]? speech = null;
         string? failure = null;
         detector.UtteranceFinalized += (pcm, _, _) => speech ??= pcm;
         detector.SegmentAborted += _ => failure = "That request was too long. Try one shorter sentence.";
-        var queue = Channel.CreateBounded<(float[] Samples,TimeSpan Time)>(128);
+        var queue = Channel.CreateBounded<(float[] Samples, TimeSpan Time)>(
+            new BoundedChannelOptions(128) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
         AudioMetrics? peak = null;
         long last = 0;
         double level = -96;
         void Metrics(AudioMetrics m)
         {
-            if (m.DroppedFrames > 0) queue.Writer.TryComplete(new InvalidOperationException("Some audio was lost. Please try again."));
             if (peak == null || m.RmsDb > peak.RmsDb) peak = m;
             long now = Environment.TickCount64;
             bool rising = m.RmsDb > level + 4;
@@ -44,8 +44,7 @@ internal static class VoiceTurn
         }
         void Feed(ReadOnlyMemory<float> pcm, int rate, TimeSpan time)
         {
-            if (!queue.Writer.TryWrite((pcm.ToArray(), time)))
-                queue.Writer.TryComplete(new InvalidOperationException("Audio input fell behind. Try again."));
+            queue.Writer.TryWrite((pcm.ToArray(), time));
         }
         void Lost(string reason) => queue.Writer.TryComplete(new InvalidOperationException(reason));
         input.Pcm16kMonoReady += Feed;
@@ -94,8 +93,9 @@ internal static class VoiceTurn
             settings.Language);
         var transcript = await asr.TranscribeAsync(speech, null, ct);
         ct.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(transcript.NormalizedText))
-            throw new InvalidOperationException("I heard sound but couldn't recognize words. Try again or type.");
-        return new VoiceResult(transcript.RawText, device, peak);
+        string? cleaned = SpeechTranscriptFilter.CleanAndFilter(transcript.RawText, transcript.Confidence);
+        if (string.IsNullOrWhiteSpace(cleaned))
+            throw new InvalidOperationException("I heard sound but couldn't recognize words. Try again.");
+        return new VoiceResult(cleaned, device, peak);
     }
 }

@@ -100,4 +100,66 @@ public sealed class ContentCommandTests
         Assert.Equal(25, custom.MaxProviderRequestsPerTask);
         Assert.Equal(120, custom.MaxTaskDurationSeconds);
     }
+
+    [Fact]
+    public void SpeechSegmenter_RejectsVeryShortOrQuietNoise_AcceptsClearShortStop_AndAbortsLongAudioCleanly()
+    {
+        using var vad = new FakeConstantVad();
+        var seg = new Kitecue.Audio.SpeechSegmenter(
+            vad, preRollMs: 64, minSpeechMs: 160, trailingSilenceMs: 160, maxUtteranceMs: 1000, minVoicedRms: 0.008f);
+        int finalized = 0, discarded = 0, aborted = 0;
+        seg.UtteranceFinalized += (_, _, _) => finalized++;
+        seg.NoiseDiscarded += () => discarded++;
+        seg.SegmentAborted += _ => aborted++;
+
+        float[] quiet = Enumerable.Repeat(0.001f, 512).ToArray();
+        float[] loud = Enumerable.Repeat(0.12f, 512).ToArray();
+        float[] silence = new float[512];
+
+        // 1. Quiet 300ms sound -> discarded as noise (RMS below floor)
+        vad.Prob = 0.9f;
+        for (int i = 0; i < 10; i++) seg.Push16kMono(quiet, TimeSpan.FromMilliseconds(i * 32));
+        vad.Prob = 0.0f;
+        for (int i = 0; i < 6; i++) seg.Push16kMono(silence, TimeSpan.FromMilliseconds((10 + i) * 32));
+        Assert.Equal(0, finalized);
+        Assert.Equal(1, discarded);
+
+        // 2. Very short loud click (2 frames = 64ms < 160ms) -> discarded as noise
+        vad.Prob = 0.9f;
+        for (int i = 0; i < 2; i++) seg.Push16kMono(loud, TimeSpan.FromMilliseconds(i * 32));
+        vad.Prob = 0.0f;
+        for (int i = 0; i < 6; i++) seg.Push16kMono(silence, TimeSpan.FromMilliseconds((2 + i) * 32));
+        Assert.Equal(0, finalized);
+        Assert.Equal(2, discarded);
+
+        // 3. Clear ~224ms loud command (like "stop") -> finalized!
+        vad.Prob = 0.9f;
+        for (int i = 0; i < 7; i++) seg.Push16kMono(loud, TimeSpan.FromMilliseconds(i * 32));
+        vad.Prob = 0.0f;
+        for (int i = 0; i < 6; i++) seg.Push16kMono(silence, TimeSpan.FromMilliseconds((7 + i) * 32));
+        Assert.Equal(1, finalized);
+
+        // 4. Long recording exceeding maxUtteranceMs (1000ms) -> aborts segment cleanly without throwing,
+        // and subsequent clear speech STILL finalizes!
+        vad.Prob = 0.9f;
+        for (int i = 0; i < 32; i++) seg.Push16kMono(loud, TimeSpan.FromMilliseconds(i * 32));
+        Assert.Equal(1, aborted);
+        vad.Prob = 0.0f;
+        for (int i = 0; i < 6; i++) seg.Push16kMono(silence, TimeSpan.FromMilliseconds((32 + i) * 32));
+        vad.Prob = 0.9f;
+        for (int i = 0; i < 7; i++) seg.Push16kMono(loud, TimeSpan.FromMilliseconds(i * 32));
+        vad.Prob = 0.0f;
+        for (int i = 0; i < 6; i++) seg.Push16kMono(silence, TimeSpan.FromMilliseconds((7 + i) * 32));
+        Assert.Equal(2, finalized);
+    }
+
+    private sealed class FakeConstantVad : IVad
+    {
+        public float Prob { get; set; }
+        public int FrameSizeSamples => 512;
+        public int SampleRate => 16000;
+        public void Reset() { }
+        public float ProcessFrame(ReadOnlySpan<float> frame16k) => Prob;
+        public void Dispose() { }
+    }
 }

@@ -625,6 +625,41 @@ public sealed class DesktopAgentTests
     }
 
     [Fact]
+    public void SpeechTranscriptFilter_DropsNonSpeechAndHallucinations_NeverDropsStopOrCancel()
+    {
+        // Safety commands MUST NEVER be filtered, even with low confidence or punctuation/tags around them
+        Assert.Equal("Stop", SpeechTranscriptFilter.CleanAndFilter("Stop.", confidence: 0.1));
+        Assert.Equal("cancel!", SpeechTranscriptFilter.CleanAndFilter("cancel!", confidence: 0.05));
+        Assert.True(LocalIntentParser.IsFastStopPhrase(SpeechTranscriptFilter.CleanAndFilter("cancel!", confidence: 0.05)!));
+        Assert.Equal("Stop it", SpeechTranscriptFilter.CleanAndFilter("[noise] Stop it.", confidence: 0.1));
+        Assert.Equal("Pause", SpeechTranscriptFilter.CleanAndFilter("Pause.", confidence: 0.2));
+        Assert.Equal("Wait", SpeechTranscriptFilter.CleanAndFilter("Wait.", confidence: 0.2));
+        Assert.Equal("Mute", SpeechTranscriptFilter.CleanAndFilter("Mute", confidence: 0.2));
+        Assert.Equal("Continue", SpeechTranscriptFilter.CleanAndFilter("Continue", confidence: 0.2));
+
+        // Normal spoken commands survive cleanly (tags stripped)
+        Assert.Equal("Open Calculator and calculate 18 percent of 4750",
+            SpeechTranscriptFilter.CleanAndFilter("[click] Open Calculator and calculate 18 percent of 4750.", confidence: 0.85));
+
+        // Non-speech / junk / silence hallucinations are dropped
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("[BLANK_AUDIO]"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("[Music]"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("(coughing)"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("*sigh*"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("♪ ♪"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("..."));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("uh"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("Hmm."));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("Thank you."));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("Thanks for watching!"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("you"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("you you you"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("Subtitles by Amara.org"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("a"));
+        Assert.Null(SpeechTranscriptFilter.CleanAndFilter("mumble word", confidence: 0.12));
+    }
+
+    [Fact]
     public async Task WebContentEditableTyping_TriesOneAlternateFocusWay_NeverPressesEnter_AndNeverDoubleTypesWhenUnsure()
     {
         var clock = new FakeClock();

@@ -212,9 +212,10 @@ public sealed class WhisperAsrEngine : IAsr
             }
 
             string raw = sb.ToString().Trim();
-            string normalized = LocalIntentParser.Normalize(raw);
             double conf = segCount > 0 ? probSum / segCount : 0.0;
-            return new SpeechTranscript(raw, normalized, true, conf, startMono, _clock.MonotonicNow, EngineId);
+            string filtered = SpeechTranscriptFilter.CleanAndFilter(raw, conf) ?? string.Empty;
+            string normalized = LocalIntentParser.Normalize(filtered);
+            return new SpeechTranscript(filtered, normalized, true, conf, startMono, _clock.MonotonicNow, EngineId);
         }
         finally
         {
