@@ -436,6 +436,137 @@ public sealed class DesktopAgentTests
         Assert.Equal("m-no-none", rejectedModel);
     }
 
+    [Fact]
+    public async Task Orchestrator_Step4_BatchesElementIdsSafely_RejectsLateCoordClick_SkipsAfterFailure_AndReturnsScreenOnlyOnLastKeyboardAction()
+    {
+        var clock = new FakeClock();
+        var win = new WindowIdentity(55, 500, clock.UtcNow, "Calc", "Calculator", new RectD(0, 0, 600, 400), true, false);
+        using var uia = new DynamicStubUia(win);
+        var input = new StubInput();
+        var reducer = new SessionReducer(clock);
+        var policy = new AuthorityPolicy();
+        policy.SetPermissionMode(SessionPermissionMode.AllowRoutineAcrossApps);
+        var observer = new DesktopObservationService(uia, null, new StubOverlay(), reducer);
+        var orchestrator = new DesktopAgentOrchestrator(
+            uia, input, new StubLauncher(win), new StubOverlay(), observer, policy, reducer,
+            new AgentConversationMemory(), new InterruptionController(),
+            () => [new MonitorInfo("M1", new RectD(0, 0, 1920, 1080), new RectD(0, 0, 1920, 1040), 96, 96, true)],
+            clock);
+        var caps = new ModelCapabilityProfile("stub", "m",
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.Unavailable,
+            CapabilityStatus.VerifiedForRole, "text+tools");
+
+        // Case 1: Positional IDs shift after action 1, yet action 2 in the SAME reply resolves from the last-sent map + ReResolveElement!
+        // Plus final action + verify_action in the same reply marks the task verified!
+        int turn1 = 0;
+        var provider1 = new ScriptedTurnProvider(req =>
+        {
+            turn1++;
+            if (turn1 == 1)
+            {
+                return
+                [
+                    new ProviderStreamEvent("tool_call", ToolCallId: "k1", ToolName: "click_element", ToolArgumentsJson: "{\"element_id\":\"e1\"}"),
+                    new ProviderStreamEvent("tool_call", ToolCallId: "k2", ToolName: "click_element", ToolArgumentsJson: "{\"element_id\":\"e2\"}"),
+                    new ProviderStreamEvent("tool_call", ToolCallId: "k3", ToolName: "verify_action", ToolArgumentsJson: "{\"expected_text\":\"855\"}"),
+                    new ProviderStreamEvent("done")
+                ];
+            }
+            return [new ProviderStreamEvent("tool_call", ToolCallId: "f1", ToolName: "finish_task", ToolArgumentsJson: "{\"summary\":\"855\",\"verified\":true}"), new ProviderStreamEvent("done")];
+        });
+
+        var res1 = await orchestrator.RunTaskAsync(provider1, "m", caps, "Click One then Equals",
+            budget: new DesktopAgentBudget(10, 10, 15),
+            externalCt: TestContext.Current.CancellationToken);
+
+        Assert.True(res1.Succeeded);
+        Assert.True(res1.Verified);
+        Assert.Equal(["One", "Equals"], uia.InvokedNames);
+
+        // Case 2: Multiple keyboard actions in one reply -> only the LAST returns screen observation;
+        // plus failure skips remaining calls and returns 1:1 skipped outputs;
+        // plus coordinate click after another action in the same reply is rejected!
+        var capturedMsgs = new List<ProviderMessage>();
+        int turn2 = 0;
+        var provider2 = new ScriptedTurnProvider(req =>
+        {
+            turn2++;
+            if (turn2 == 1)
+            {
+                return
+                [
+                    new ProviderStreamEvent("tool_call", ToolCallId: "hk1", ToolName: "press_hotkey", ToolArgumentsJson: "{\"keys\":\"1\"}"),
+                    new ProviderStreamEvent("tool_call", ToolCallId: "hk2", ToolName: "press_hotkey", ToolArgumentsJson: "{\"keys\":\"8\"}"),
+                    new ProviderStreamEvent("tool_call", ToolCallId: "coord", ToolName: "click_element", ToolArgumentsJson: "{\"norm_x\":0.5,\"norm_y\":0.5}"),
+                    new ProviderStreamEvent("tool_call", ToolCallId: "after_fail", ToolName: "press_hotkey", ToolArgumentsJson: "{\"keys\":\"Enter\"}"),
+                    new ProviderStreamEvent("done")
+                ];
+            }
+            capturedMsgs.AddRange(req.Messages);
+            return [new ProviderStreamEvent("text", TextDelta: "Done"), new ProviderStreamEvent("done")];
+        });
+
+        await orchestrator.RunTaskAsync(provider2, "m", caps, "Type 18 then click",
+            budget: new DesktopAgentBudget(10, 10, 15),
+            externalCt: TestContext.Current.CancellationToken);
+
+        var toolOutputs = capturedMsgs.Where(m => m.Role == "tool").ToList();
+        Assert.Equal(4, toolOutputs.Count); // strict 1:1 function_call_output for every call!
+        // First hotkey did NOT return screen data (<UNTRUSTED_DESKTOP_OBSERVATION>)
+        Assert.DoesNotContain("<UNTRUSTED_DESKTOP_OBSERVATION>", toolOutputs[0].Text);
+        // Last hotkey (hk2) DID return screen data
+        Assert.Contains("<UNTRUSTED_DESKTOP_OBSERVATION>", toolOutputs[1].Text);
+        // Coordinate click after prior action was rejected
+        Assert.Contains("Coordinate clicks cannot follow another action", toolOutputs[2].Text);
+        // Trailing call after failure was skipped
+        Assert.Contains("\"skipped\":true", toolOutputs[3].Text);
+    }
+
+    private sealed class DynamicStubUia(WindowIdentity win) : IUiaBroker
+    {
+        public List<string> InvokedNames { get; } = [];
+        private bool _shifted;
+        private bool _hasResult;
+
+        public Task<WindowIdentity?> GetForegroundWindowAsync(CancellationToken ct) => Task.FromResult<WindowIdentity?>(win);
+        public Task<IReadOnlyList<WindowIdentity>> ListTopLevelWindowsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<WindowIdentity>>([win]);
+        public Task<UiObservation?> ObserveWindowAsync(WindowIdentity w, long id, CancellationToken ct)
+        {
+            var els = new List<UiElementInfo>();
+            if (_shifted)
+            {
+                // Insert an extra leading element so positional IDs shift (Equals moves from e2 -> e3!)
+                els.Add(new UiElementInfo("e1", "Text", "Display", "display", new RectD(10, 10, 200, 30), true, false, false, false, _hasResult ? "855" : "1", [], 1));
+                els.Add(new UiElementInfo("e2", "Button", "One", "num1Button", new RectD(20, 60, 40, 30), true, false, false, false, null, ["Invoke"], 1));
+                els.Add(new UiElementInfo("e3", "Button", "Equals", "equalButton", new RectD(70, 60, 40, 30), true, false, false, false, null, ["Invoke"], 1));
+            }
+            else
+            {
+                els.Add(new UiElementInfo("e1", "Button", "One", "num1Button", new RectD(20, 60, 40, 30), true, false, false, false, null, ["Invoke"], 1));
+                els.Add(new UiElementInfo("e2", "Button", "Equals", "equalButton", new RectD(70, 60, 40, 30), true, false, false, false, null, ["Invoke"], 1));
+            }
+            return Task.FromResult<UiObservation?>(new UiObservation(id, DateTimeOffset.UtcNow, TimeSpan.Zero, w, els, false, null));
+        }
+
+        public Task<bool> InvokeAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct)
+        {
+            InvokedNames.Add(t.Name);
+            if (t.Name == "One") _shifted = true;
+            if (t.Name == "Equals") _hasResult = true;
+            return Task.FromResult(true);
+        }
+        public Task<bool> SetValueAsync(WindowIdentity w, UiElementInfo t, string v, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> ToggleAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> SelectAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> ScrollAsync(WindowIdentity w, UiElementInfo t, int v, CancellationToken ct) => Task.FromResult(true);
+        public Task<string?> ReadElementValueOrNameAsync(WindowIdentity w, string a, CancellationToken ct) => Task.FromResult<string?>(_hasResult ? "855" : "1");
+        public Task<bool> FocusWindowAsync(WindowIdentity w, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> HitTestPointBelongsToWindowAsync(PointD p, WindowIdentity w, CancellationToken ct) => Task.FromResult(true);
+        public void Dispose() { }
+    }
+
     private sealed class ScriptedTurnProvider(Func<ProviderTurnRequest, IEnumerable<ProviderStreamEvent>> handler) : IModelProvider
     {
         public string ProviderId => "stub";
