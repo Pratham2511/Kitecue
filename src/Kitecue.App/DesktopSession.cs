@@ -67,6 +67,14 @@ public partial class App
         _agent.OpenBrowserUrl = (url, ct) =>
             launcher.OpenUrlInDefaultBrowserAsync(url, uia, ct);
         _agent.GetDefaultBrowserProcessName = AppDiscoveryLauncher.GetDefaultBrowserProcessName;
+        _agent.TrimVideo = async (inputPath, start, end, timeoutMs, ct) =>
+        {
+            var inst = Kitecue.Kdenlive.KdenliveLocator.Discover(SettingsStore.Load().KdenliveInstallOverride, probeVersion: false);
+            if (inst is null)
+                return new TrimVideoResult(false, false, false, "Kdenlive / FFmpeg installation was not found.");
+            var res = await Kitecue.Media.VideoTrimmer.TrimAsync(inst.FfmpegExe, inst.FfprobeExe, inputPath, start, end, timeoutMs, ct).ConfigureAwait(false);
+            return new TrimVideoResult(res.Succeeded, res.Verified, res.NeedsClarification, res.Message, res.OutputPath, res.ExpectedDurationSec, res.ActualDurationSec);
+        };
 
         _agentObserver.ScreenSharingChanged += (sharing, detail) =>
             Dispatcher.BeginInvoke(() => { if (!sharing || _turn?.IsCancellationRequested == false) _controlStrip?.SetScreenSharing(sharing, detail); });

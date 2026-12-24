@@ -24,7 +24,7 @@ public sealed partial class DesktopAgentOrchestrator
         if(win==null||IsKitecueOwnChrome(win))return Fail("Bring the page or document to the front first.");
         if(WaitForSpeechAsync!=null)await WaitForSpeechAsync(ct).ConfigureAwait(false);
         return await ExecuteValidatedToolAsync(new("local-scroll","scroll",JsonSerializer.Serialize(new{direction,amount})),
-            AssistantMode.Do,false,gen,win,_=>{},null,null,null,false,ct).ConfigureAwait(false);
+            AssistantMode.Do,false,gen,win,_=>{},null,null,null,false,30_000,ct).ConfigureAwait(false);
     }
 
     private async Task<ToolExecutionOutcome> ScrollPageAsync(WindowIdentity window,UiElementInfo? requested,JsonElement args,ScreenStateTracker? screenTracker,CancellationToken ct)

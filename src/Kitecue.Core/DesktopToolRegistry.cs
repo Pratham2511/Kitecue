@@ -126,6 +126,11 @@ public static class DesktopToolRegistry
             """{"type":"object","properties":{"operations":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"op":{"type":"string","enum":["trim","title","card","recolor"]},"start":{"type":"number"},"end":{"type":"number"},"text":{"type":"string"},"color":{"type":"string"},"background":{"type":"string"},"font":{"type":"string"},"size":{"type":"integer"}},"required":["op"],"additionalProperties":false}}},"required":["operations"],"additionalProperties":false}""",
             IsReadOnly: false, AllowedInShowMode: false),
 
+        new("trim_video",
+            "Trim a video file accurately with FFmpeg and write a new non-overwriting MP4 next to the source. Accepts a full path or filename (searched in Videos, Downloads, Desktop) and start/end times in seconds or MM:SS / HH:MM:SS.",
+            """{"type":"object","properties":{"input":{"type":"string","minLength":1},"start":{"type":"string","minLength":1},"end":{"type":"string","minLength":1}},"required":["input","start","end"],"additionalProperties":false}""",
+            IsReadOnly: false, AllowedInShowMode: false),
+
         new("write_document",
             "Write a full plain-text document, code, list or aligned diagram into the unique EMPTY visible editor in the active window. Preserve spaces and use real newlines. No element_id needed. Never overwrites existing text.",
             """{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":12000}},"required":["text"],"additionalProperties":false}""",
@@ -316,6 +321,15 @@ public static class DesktopToolRegistry
                 var value=doc.RootElement.GetProperty("text");
                 if(value.ValueKind!=JsonValueKind.String || value.GetString()!.Length>12000 || value.GetString()!.Contains('\0'))
                     return new(false,"Use a string up to 12000 characters.");
+            }
+            if (toolName == "trim_video")
+            {
+                foreach (string k in new[] { "input", "start", "end" })
+                {
+                    var el = doc.RootElement.GetProperty(k);
+                    if (el.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(el.GetString()) || el.GetString()!.Contains('\0'))
+                        return new(false, $"Argument '{k}' must be a non-empty string.");
+                }
             }
             if (toolName == "browser_search")
             {

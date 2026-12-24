@@ -81,11 +81,24 @@ public sealed class DesktopAgentTests
     }
 
     [Fact]
-    public void HotkeyParser_ParsesCommonShortcuts_AndRejectsInvalidKeys()
+    public void HotkeyParser_ParsesCommonShortcuts_KdenliveKeys_AndRejectsInvalidKeys()
     {
         Assert.True(DesktopAgentOrchestrator.TryParseHotkey("Ctrl+Shift+T", out var vks, out _));
         Assert.Equal([0x11, 0x10, 0x54], vks);
+        Assert.True(DesktopAgentOrchestrator.TryParseHotkey("=", out var eqVks, out _));
+        Assert.Equal([0xBB], eqVks);
+        Assert.True(DesktopAgentOrchestrator.TryParseHotkey("(", out var lpVks, out _));
+        Assert.Equal([0x10, 0x39], lpVks);
+        Assert.True(DesktopAgentOrchestrator.TryParseHotkey(")", out var rpVks, out _));
+        Assert.Equal([0x10, 0x30], rpVks);
+        Assert.True(DesktopAgentOrchestrator.TryParseHotkey("Shift+R", out var cutVks, out _));
+        Assert.Equal([0x10, 0x52], cutVks);
         Assert.False(DesktopAgentOrchestrator.TryParseHotkey("Ctrl+InvalidKeyName", out _, out _));
+
+        // trim_video is DO mode only
+        Assert.DoesNotContain(DesktopToolRegistry.GetToolsForMode(AssistantMode.Ask, true), t => t.Name == "trim_video");
+        Assert.DoesNotContain(DesktopToolRegistry.GetToolsForMode(AssistantMode.Show, true), t => t.Name == "trim_video");
+        Assert.Contains(DesktopToolRegistry.GetToolsForMode(AssistantMode.Do, true), t => t.Name == "trim_video");
     }
 
     [Fact]
