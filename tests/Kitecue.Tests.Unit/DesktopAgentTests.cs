@@ -265,6 +265,120 @@ public sealed class DesktopAgentTests
         Assert.Equal(45, res.Metrics.CompletionTokens);
     }
 
+    [Fact]
+    public void FormatCompactObservation_ShrinksPayload_PreservesPriority_AndFullSnapshotRemainsSearchable()
+    {
+        var clock = new FakeClock();
+        var win = new WindowIdentity(55, 500, clock.UtcNow, "Calc", "Calculator", new RectD(0, 0, 600, 400), true, false);
+        var elements = new List<UiElementInfo>();
+        // 40 low-priority Group containers first, then 45 high-priority Buttons -> Buttons must win priority!
+        for (int i = 1; i <= 40; i++)
+        {
+            elements.Add(new UiElementInfo($"g{i}", "Group", $"Group {i}", $"grp_{i}", new RectD(0, i * 5, 50, 20), true, false, false, false, null, [], 2));
+        }
+        string longVal = new string('A', 250) + "TAIL_MARKER";
+        elements.Add(new UiElementInfo("b0", "Button", "", "icon_only_btn", new RectD(10, 10, 30, 30), true, false, false, false, longVal, ["Invoke"], 1));
+        for (int i = 1; i <= 44; i++)
+        {
+            elements.Add(new UiElementInfo($"b{i}", "Button", $"Btn {i}", $"btn_auto_{i}", new RectD(10, i * 10, 40, 20), true, false, false, false, null, ["Invoke"], 1));
+        }
+
+        var ui = new UiObservation(999, clock.UtcNow, TimeSpan.Zero, win, elements, false, null);
+        string compact = DesktopObservationService.FormatCompactObservation(ui, "Full document text here", null);
+
+        using var doc = JsonDocument.Parse(compact);
+        var root = doc.RootElement;
+        Assert.False(root.TryGetProperty("obsId", out _));
+        Assert.Equal("Full document text here", root.GetProperty("documentText").GetString());
+        Assert.Equal(85, root.GetProperty("totalElements").GetInt32());
+        Assert.Equal(60, root.GetProperty("shownElements").GetInt32());
+        Assert.Equal(25, root.GetProperty("omittedElements").GetInt32());
+        string note = root.GetProperty("omittedNote").GetString()!;
+        Assert.Contains("25", note);
+        Assert.Contains("find_element", note);
+        Assert.Contains("inspect_window", note);
+
+        var shown = root.GetProperty("elements").EnumerateArray().ToList();
+        Assert.Equal(60, shown.Count);
+        // All 45 buttons must appear ahead of groups
+        Assert.Equal(45, shown.Count(e => e.GetProperty("type").GetString() == "Button"));
+
+        // Verify dropped fields and conditional autoId
+        var iconBtn = shown.First(e => e.GetProperty("id").GetString() == "b0");
+        Assert.False(iconBtn.TryGetProperty("rect", out _));
+        Assert.False(iconBtn.TryGetProperty("patterns", out _));
+        Assert.Equal("icon_only_btn", iconBtn.GetProperty("autoId").GetString());
+        string truncatedVal = iconBtn.GetProperty("val").GetString()!;
+        Assert.Equal(203, truncatedVal.Length); // 200 + "..."
+        Assert.DoesNotContain("TAIL_MARKER", truncatedVal);
+
+        var namedBtn = shown.First(e => e.GetProperty("id").GetString() == "b1");
+        Assert.Equal("Btn 1", namedBtn.GetProperty("name").GetString());
+        Assert.False(namedBtn.TryGetProperty("autoId", out _));
+
+        // Full snapshot search still sees omitted elements & text beyond 200 chars!
+        var snap = new ObservationSnapshot(ui, "h1", compact, DocumentText: "Full document text here");
+        Assert.True(DesktopObservationService.SnapshotContainsText(snap, "TAIL_MARKER"));
+        Assert.True(DesktopObservationService.SnapshotContainsText(snap, "Group 40"));
+        Assert.True(DesktopObservationService.SnapshotContainsText(snap, "Full document text"));
+        Assert.NotNull(ui.FindElement("g40"));
+    }
+
+    [Fact]
+    public async Task Orchestrator_SendsUnchangedMarker_WhenActionScreenMatchesLastSent_WithoutMutatingEarlierMessages()
+    {
+        var clock = new FakeClock();
+        var win = new WindowIdentity(55, 500, clock.UtcNow, "TestApp", "Test Window", new RectD(0, 0, 600, 400), true, false);
+        using var uia = new StubUia(win);
+        var reducer = new SessionReducer(clock);
+        var policy = new AuthorityPolicy();
+        policy.SetPermissionMode(SessionPermissionMode.AllowRoutineAcrossApps);
+        var observer = new DesktopObservationService(uia, null, new StubOverlay(), reducer);
+        var orchestrator = new DesktopAgentOrchestrator(
+            uia, new StubInput(), new StubLauncher(win), new StubOverlay(), observer, policy, reducer,
+            new AgentConversationMemory(), new InterruptionController(),
+            () => [new MonitorInfo("M1", new RectD(0, 0, 1920, 1080), new RectD(0, 0, 1920, 1040), 96, 96, true)],
+            clock);
+        var caps = new ModelCapabilityProfile("stub", "m",
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.Unavailable,
+            CapabilityStatus.VerifiedForRole, "text+tools");
+
+        var recordedTurns = new List<List<ProviderMessage>>();
+        var provider = new ScriptedTurnProvider(req =>
+        {
+            recordedTurns.Add(req.Messages.ToList());
+            if (recordedTurns.Count == 1)
+                return [new ProviderStreamEvent("tool_call", ToolCallId: "c1", ToolName: "click_element", ToolArgumentsJson: "{\"element_id\":\"e1\"}"), new ProviderStreamEvent("done")];
+            return [new ProviderStreamEvent("text", TextDelta: "Done"), new ProviderStreamEvent("done")];
+        });
+
+        await orchestrator.RunTaskAsync(provider, "m", caps, "Click OK",
+            budget: new DesktopAgentBudget(5, 5, 15),
+            externalCt: TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, recordedTurns.Count);
+        // Initial user message was NOT edited between turn 1 and turn 2 (prompt caching safe)
+        Assert.Equal(recordedTurns[0][0].Text, recordedTurns[1][0].Text);
+        // Tool result from click_element got {"screen":"unchanged"} because UI did not change
+        var toolMsg = Assert.Single(recordedTurns[1], m => m.Role == "tool");
+        Assert.Contains("""{"screen":"unchanged"}""", toolMsg.Text);
+    }
+
+    private sealed class ScriptedTurnProvider(Func<ProviderTurnRequest, IEnumerable<ProviderStreamEvent>> handler) : IModelProvider
+    {
+        public string ProviderId => "stub";
+        public string DisplayName => "Stub";
+        public Task<IReadOnlyList<ProviderModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<ProviderModelInfo>>([]);
+        public Task<CapabilityProbeResult> ProbeCapabilityAsync(string m, ModelRole r, CancellationToken ct) => Task.FromResult(new CapabilityProbeResult(r, CapabilityStatus.VerifiedForRole, "ok", 1));
+        public async IAsyncEnumerable<ProviderStreamEvent> StreamTurnAsync(ProviderTurnRequest r, [EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            foreach (var ev in handler(r)) yield return ev;
+        }
+    }
+
     private sealed class UsageStubProvider : IModelProvider
     {
         public string ProviderId => "stub";

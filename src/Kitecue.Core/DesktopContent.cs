@@ -24,10 +24,10 @@ public sealed partial class DesktopAgentOrchestrator
         if(win==null||IsKitecueOwnChrome(win))return Fail("Bring the page or document to the front first.");
         if(WaitForSpeechAsync!=null)await WaitForSpeechAsync(ct).ConfigureAwait(false);
         return await ExecuteValidatedToolAsync(new("local-scroll","scroll",JsonSerializer.Serialize(new{direction,amount})),
-            AssistantMode.Do,false,gen,win,_=>{},ct).ConfigureAwait(false);
+            AssistantMode.Do,false,gen,win,_=>{},null,ct).ConfigureAwait(false);
     }
 
-    private async Task<ToolExecutionOutcome> ScrollPageAsync(WindowIdentity window,UiElementInfo? requested,JsonElement args,CancellationToken ct)
+    private async Task<ToolExecutionOutcome> ScrollPageAsync(WindowIdentity window,UiElementInfo? requested,JsonElement args,ScreenStateTracker? screenTracker,CancellationToken ct)
     {
         string direction=GetString(args,"direction")!;
         int amount=args.TryGetProperty("amount",out var n)?n.GetInt32():3;
@@ -84,7 +84,8 @@ public sealed partial class DesktopAgentOrchestrator
             }
         }
         var message=moved?$"Scrolled {direction}.":"Wheel sent. I couldn't confirm movement. The page may be at its edge.";
+        string? content = screenTracker is not null ? screenTracker.FormatNestedObservation(after) : after?.CompactJson;
         return new(true,moved,false,false,false,false,message,DesktopObservationService.WrapUntrustedObservation(
-            JsonSerializer.Serialize(new{direction,moved,message,content=after?.CompactJson})));
+            JsonSerializer.Serialize(new{direction,moved,message,content})));
     }
 }

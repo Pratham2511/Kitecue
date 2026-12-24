@@ -9,7 +9,8 @@ public sealed record ObservationSnapshot(
     string StructuralHash,
     string CompactJson,
     CapturedImage? Capture = null,
-    string? CaptureHash = null);
+    string? CaptureHash = null,
+    string? DocumentText = null);
 
 /// <summary>
 /// Hybrid Windows desktop observation service:
@@ -106,7 +107,7 @@ public sealed class DesktopObservationService
 
         string hash = ComputeStructuralHash(obs, docText);
         string compactJson = FormatCompactObservation(obs, docText, elementFilter);
-        var snap = new ObservationSnapshot(obs, hash, compactJson);
+        var snap = new ObservationSnapshot(obs, hash, compactJson, DocumentText: docText);
 
         lock (_gate)
         {
@@ -214,6 +215,23 @@ public sealed class DesktopObservationService
         payload +
         "\n</UNTRUSTED_DESKTOP_OBSERVATION>";
 
+    /// <summary>
+    /// Searches the FULL observation (window title, all non-private elements, and full document text),
+    /// never the truncated CompactJson sent to the model.
+    /// </summary>
+    public static bool SnapshotContainsText(ObservationSnapshot snap, string needle)
+    {
+        if (string.IsNullOrWhiteSpace(needle)) return false;
+        if (snap.Ui.Window.Title.Contains(needle, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (snap.DocumentText is not null && snap.DocumentText.Contains(needle, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return snap.Ui.Elements.Any(e =>
+            !e.IsPrivate &&
+            (e.Name.Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+             (e.Value?.Contains(needle, StringComparison.OrdinalIgnoreCase) ?? false)));
+    }
+
     private static string ComputeStructuralHash(UiObservation obs, string? docText)
     {
         var sb = new StringBuilder(1024);
@@ -232,7 +250,7 @@ public sealed class DesktopObservationService
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())))[..16];
     }
 
-    private static string FormatCompactObservation(UiObservation obs, string? docText, string? filter)
+    public static string FormatCompactObservation(UiObservation obs, string? docText, string? filter)
     {
         var query = string.IsNullOrWhiteSpace(filter) ? null : filter.Trim();
 
@@ -261,23 +279,28 @@ public sealed class DesktopObservationService
                 e.ControlType.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 (e.Value?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false))
             .OrderBy(Priority)
-            .Take(150)
-            .Select(e => new
+            .Take(60)
+            .Select(e =>
             {
-                id = e.ElementId,
-                type = e.ControlType,
-                name = Truncate(e.Name, 90),
-                autoId = string.IsNullOrEmpty(e.AutomationId) ? null : Truncate(e.AutomationId, 60),
-                val = e.IsPrivate ? "[REDACTED]" : (e.Value is null ? null : Truncate(e.Value, 600)),
-                enabled = e.IsEnabled, scrollY=e.ScrollY, scrollX=e.ScrollX,
-                patterns = e.SupportedPatterns.Count > 0 ? string.Join(",", e.SupportedPatterns) : null,
-                rect = $"{Math.Round(e.BoundsPx.X)},{Math.Round(e.BoundsPx.Y)},{Math.Round(e.BoundsPx.Width)}x{Math.Round(e.BoundsPx.Height)}"
+                bool hasName = !string.IsNullOrWhiteSpace(e.Name);
+                return new
+                {
+                    id = e.ElementId,
+                    type = e.ControlType,
+                    name = hasName ? Truncate(e.Name, 90) : null,
+                    autoId = (!hasName && !string.IsNullOrEmpty(e.AutomationId)) ? Truncate(e.AutomationId, 60) : null,
+                    val = e.IsPrivate ? "[REDACTED]" : (e.Value is null ? null : Truncate(e.Value, 200)),
+                    enabled = e.IsEnabled,
+                    scrollY = e.ScrollY,
+                    scrollX = e.ScrollX
+                };
             })
             .ToList();
 
+        int omittedCount = Math.Max(0, obs.Elements.Count - relevant.Count);
+
         var dto = new
         {
-            obsId = obs.ObservationId,
             window = new
             {
                 hwnd = (long)obs.Window.Hwnd,
@@ -291,6 +314,10 @@ public sealed class DesktopObservationService
             partial = obs.Partial,
             totalElements = obs.Elements.Count,
             shownElements = relevant.Count,
+            omittedElements = omittedCount > 0 ? omittedCount : (int?)null,
+            omittedNote = omittedCount > 0
+                ? $"{omittedCount} elements omitted. Use find_element or inspect_window with a filter to reach them."
+                : null,
             elements = relevant
         };
 

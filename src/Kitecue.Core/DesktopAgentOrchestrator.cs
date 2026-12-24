@@ -447,6 +447,7 @@ public sealed partial class DesktopAgentOrchestrator
         ObservationSnapshot? beforeAction = null;
         bool mayCheck = false;
         bool shown = false;
+        var screenTracker = new ScreenStateTracker();
         bool complete() => mode switch
         {
             AssistantMode.Do => actionsDone > 0 && finalEvidence,
@@ -480,6 +481,7 @@ public sealed partial class DesktopAgentOrchestrator
                 var initialObs = await _observer.ObserveWindowAsync(activeTarget, forceFresh: true, ct: ct).ConfigureAwait(false);
                 if (initialObs is not null)
                 {
+                    screenTracker.RecordSent(initialObs.CompactJson);
                     initialSummary.AppendLine(DesktopObservationService.WrapUntrustedObservation(initialObs.CompactJson));
                     if (initialObs.Ui.Partial) initialSummary.AppendLine("Partial accessibility tree. Missing controls may still exist.");
                 }
@@ -652,6 +654,7 @@ public sealed partial class DesktopAgentOrchestrator
                     var outcome = await ExecuteValidatedToolAsync(
                         call, mode, capabilities.CanUseVision, gen, activeTarget,
                         w => { activeTarget = w; _memory.RecordActiveWindow(w); },
+                        screenTracker,
                         ct).ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();
                     execSw.Stop();
@@ -674,7 +677,7 @@ public sealed partial class DesktopAgentOrchestrator
                             using var proof = JsonDocument.Parse(call.ArgumentsJson);
                             string needle = GetString(proof.RootElement, "expected_text") ?? "";
                             changed = needle.Trim().Length > 0 &&
-                                !beforeAction.CompactJson.Contains(needle, StringComparison.OrdinalIgnoreCase) &&
+                                !DesktopObservationService.SnapshotContainsText(beforeAction, needle) &&
                                 beforeAction.StructuralHash != _observer.Latest?.StructuralHash;
                         }
                         finalEvidence = changed || (finalEvidence && outcome.Verified);
@@ -834,6 +837,32 @@ public sealed partial class DesktopAgentOrchestrator
             activeTarget?.Title);
     }
 
+    private sealed class ScreenStateTracker
+    {
+        public string? LastSentCompactJson { get; private set; }
+
+        public void RecordSent(string compactJson) => LastSentCompactJson = compactJson;
+
+        public string FormatActionObservation(ObservationSnapshot? obs, string fallbackJson)
+        {
+            if (obs is null)
+                return DesktopObservationService.WrapUntrustedObservation(fallbackJson);
+            if (string.Equals(obs.CompactJson, LastSentCompactJson, StringComparison.Ordinal))
+                return DesktopObservationService.WrapUntrustedObservation("""{"screen":"unchanged"}""");
+            LastSentCompactJson = obs.CompactJson;
+            return DesktopObservationService.WrapUntrustedObservation(obs.CompactJson);
+        }
+
+        public string? FormatNestedObservation(ObservationSnapshot? obs)
+        {
+            if (obs is null) return null;
+            if (string.Equals(obs.CompactJson, LastSentCompactJson, StringComparison.Ordinal))
+                return """{"screen":"unchanged"}""";
+            LastSentCompactJson = obs.CompactJson;
+            return obs.CompactJson;
+        }
+    }
+
     private async Task<ToolExecutionOutcome> ExecuteValidatedToolAsync(
         ProviderToolCallItem call,
         AssistantMode mode,
@@ -841,6 +870,7 @@ public sealed partial class DesktopAgentOrchestrator
         long generation,
         WindowIdentity? currentTarget,
         Action<WindowIdentity> setActiveTarget,
+        ScreenStateTracker? screenTracker,
         CancellationToken ct)
     {
         if (!_interruption.IsCurrent(generation) || ct.IsCancellationRequested)
@@ -1000,6 +1030,7 @@ public sealed partial class DesktopAgentOrchestrator
                 var obs = await _observer.ObserveWindowAsync(targetWin, filter, forceFresh: true, ct: ct).ConfigureAwait(false);
                 if (obs is null) return Fail($"Unable to inspect '{targetWin.Title}'.");
                 setActiveTarget(obs.Ui.Window);
+                if (string.IsNullOrWhiteSpace(filter)) screenTracker?.RecordSent(obs.CompactJson);
                 return Ok($"Inspected '{obs.Ui.Window.Title}' ({obs.Ui.Elements.Count} elements).",
                     DesktopObservationService.WrapUntrustedObservation(obs.CompactJson));
             }
@@ -1065,8 +1096,11 @@ public sealed partial class DesktopAgentOrchestrator
                 var foreground = await _uia.GetForegroundWindowAsync(ct).ConfigureAwait(false);
                 if (foreground is null || !launched.MatchesSameWindow(foreground))
                     return Fail("Application launched but focus was not confirmed.");
+                string openFallback = JsonSerializer.Serialize(new { ok = true, title = launched.Title, process = launched.ProcessName });
                 return Ok($"Opened and focused '{launched.Title}'.",
-                    DesktopObservationService.WrapUntrustedObservation(postObs?.CompactJson ?? JsonSerializer.Serialize(new { ok = true, title = launched.Title, process = launched.ProcessName })));
+                    screenTracker is not null
+                        ? screenTracker.FormatActionObservation(postObs, openFallback)
+                        : DesktopObservationService.WrapUntrustedObservation(postObs?.CompactJson ?? openFallback));
             }
 
             case "focus_window":
@@ -1101,9 +1135,12 @@ public sealed partial class DesktopAgentOrchestrator
                     setActiveTarget(fg!);
                 }
                 var obs = verified ? await _observer.ObserveWindowAsync(fg!, forceFresh: true, ct: ct).ConfigureAwait(false) : null;
+                string focusFallback = JsonSerializer.Serialize(new { ok, verified, foreground = fg?.Title });
                 return new ToolExecutionOutcome(ok, verified, false, false, false, false,
                     verified ? $"Focused '{win.Title}'." : $"Focus did not verify for '{win.Title}' (foreground is '{fg?.Title ?? "none"}').",
-                    DesktopObservationService.WrapUntrustedObservation(obs?.CompactJson ?? JsonSerializer.Serialize(new { ok, verified, foreground = fg?.Title })));
+                    screenTracker is not null
+                        ? screenTracker.FormatActionObservation(obs, focusFallback)
+                        : DesktopObservationService.WrapUntrustedObservation(obs?.CompactJson ?? focusFallback));
             }
 
             case "minimize_window":
@@ -1227,9 +1264,12 @@ public sealed partial class DesktopAgentOrchestrator
                     setActiveTarget(afterFg);
 
 
+                string clickFallback = JsonSerializer.Serialize(new { ok = executed, foreground = afterFg?.Title });
                 return new ToolExecutionOutcome(executed, false, false, false, false, false,
                     executed ? $"Performed {call.Name} on '{label}'." : $"Failed to perform {call.Name} on '{label}'.",
-                    DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? JsonSerializer.Serialize(new { ok = executed, foreground = afterFg?.Title })));
+                    screenTracker is not null
+                        ? screenTracker.FormatActionObservation(afterObs, clickFallback)
+                        : DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? clickFallback));
             }
 
             case "write_document":
@@ -1362,9 +1402,12 @@ public sealed partial class DesktopAgentOrchestrator
                     ok = await _input.ClickAsync(targetEl.BoundsPx.Center, ct).ConfigureAwait(false);
                 await Task.Delay(120, ct).ConfigureAwait(false);
                 var afterObs = await _observer.ObserveWindowAsync(targetWin, forceFresh: true, ct: ct).ConfigureAwait(false);
+                string selFallback = JsonSerializer.Serialize(new { ok });
                 return new ToolExecutionOutcome(ok, false, false, false, false, false,
                     ok ? $"Selected '{targetEl.Name}'." : $"Failed to select '{targetEl.Name}'.",
-                    DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? JsonSerializer.Serialize(new { ok })));
+                    screenTracker is not null
+                        ? screenTracker.FormatActionObservation(afterObs, selFallback)
+                        : DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? selFallback));
             }
 
             case "toggle_control":
@@ -1377,15 +1420,18 @@ public sealed partial class DesktopAgentOrchestrator
                           || await _uia.InvokeAsync(targetWin, targetEl, ct).ConfigureAwait(false);
                 await Task.Delay(120, ct).ConfigureAwait(false);
                 var afterObs = await _observer.ObserveWindowAsync(targetWin, forceFresh: true, ct: ct).ConfigureAwait(false);
+                string togFallback = JsonSerializer.Serialize(new { ok });
                 return new ToolExecutionOutcome(ok, false, false, false, false, false,
                     ok ? $"Toggled '{targetEl.Name}'." : $"Failed to toggle '{targetEl.Name}'.",
-                    DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? JsonSerializer.Serialize(new { ok })));
+                    screenTracker is not null
+                        ? screenTracker.FormatActionObservation(afterObs, togFallback)
+                        : DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? togFallback));
             }
 
             case "scroll":
                 if (targetWin == null || (!string.IsNullOrWhiteSpace(elementId) && targetEl == null))
                     return Fail("Re-inspect the requested scroll target.");
-                return await ScrollPageAsync(targetWin,targetEl,args,ct).ConfigureAwait(false);
+                return await ScrollPageAsync(targetWin, targetEl, args, screenTracker, ct).ConfigureAwait(false);
 
             case "press_hotkey":
             {
@@ -1404,9 +1450,12 @@ public sealed partial class DesktopAgentOrchestrator
                     setActiveTarget(afterFg);
                 }
                 var afterObs = await _observer.ObserveWindowAsync(targetWin, forceFresh: true, ct: ct).ConfigureAwait(false);
+                string hkFallback = JsonSerializer.Serialize(new { ok, keys });
                 return new ToolExecutionOutcome(ok, false, false, false, false, false,
                     ok ? $"Sent hotkey '{keys}'." : $"Failed to send hotkey '{keys}'.",
-                    DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? JsonSerializer.Serialize(new { ok, keys })));
+                    screenTracker is not null
+                        ? screenTracker.FormatActionObservation(afterObs, hkFallback)
+                        : DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? hkFallback));
             }
 
             case "drag_and_drop":
@@ -1452,11 +1501,14 @@ public sealed partial class DesktopAgentOrchestrator
                 bool ok = await _input.DragAndDropAsync(from,to,ct).ConfigureAwait(false);
                 await Task.Delay(180,ct).ConfigureAwait(false);
                 var afterObs=await _observer.ObserveWindowAsync(targetWin,ct:ct).ConfigureAwait(false);
+                string dragObs = screenTracker is not null
+                    ? screenTracker.FormatActionObservation(afterObs, "{}")
+                    : DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? "{}");
                 return new ToolExecutionOutcome(ok,false,false,false,false,false,
                     ok ? "Drag sent. Verify the destination before reporting success." : "Drag interrupted. Check the destination before retrying.",
                     JsonSerializer.Serialize(new { sent=ok, verified=false,
                         next="Inspect the destination. Do not repeat an uncertain drag.",
-                        observation=DesktopObservationService.WrapUntrustedObservation(afterObs?.CompactJson ?? "{}") }));
+                        observation=dragObs }));
             }
 
             case "wait_for_element":
