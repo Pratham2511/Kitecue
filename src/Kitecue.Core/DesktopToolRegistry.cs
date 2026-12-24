@@ -100,6 +100,26 @@ public static class DesktopToolRegistry
             """{"type":"object","properties":{"element_id":{"type":"string"},"norm_x":{"type":"number"},"norm_y":{"type":"number"}},"additionalProperties":false}""",
             IsReadOnly: false, AllowedInShowMode: false),
 
+        new("place_note",
+            "Place a persistent click-through text note on screen. X and Y are relative positions on the monitor from 0 to 1. Size is 14–64. Use clear=true to dismiss it. Use only when the user requests a visible note or annotation.",
+            """{"type":"object","properties":{"text":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"size":{"type":"integer"},"clear":{"type":"boolean"}},"additionalProperties":false}""",
+            IsReadOnly: true, AllowedInShowMode: true),
+
+        new("draw_chart",
+            "Create or replace a real graphical figure in a floating window. Provide the full chart data. For a star, labels[0] is the hub. For flow, labels are ordered steps. Network links are zero-based index pairs. For custom diagrams set directed=true and assign layout cell indices (4 columns by 4 rows, 0..15 row-major, one distinct cell per label). Numbers correspond to labels for bar, line, donut and pie. Mark invented example data sample=true only when an example is requested.",
+            """{"type":"object","properties":{"kind":{"type":"string","enum":["pie","donut","bar","line","star","network","flow"]},"title":{"type":"string","maxLength":80},"labels":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":12},"values":{"type":"array","items":{"type":"number"}},"unit":{"type":"string"},"links":{"type":"array","items":{"type":"object","properties":{"from":{"type":"integer"},"to":{"type":"integer"}},"required":["from","to"],"additionalProperties":false}},"layout":{"type":"array","items":{"type":"integer"}},"directed":{"type":"boolean"},"sample":{"type":"boolean"},"complete":{"type":"boolean","description":"True only if displaying this chart finishes the entire task. Otherwise keep working."},"caption":{"type":"string","description":"Optional user-facing explanation."}},"required":["kind","title","labels"],"additionalProperties":false}""",
+            IsReadOnly: true, AllowedInShowMode: true),
+
+        new("edit_timeline",
+            "Make one new editable Kdenlive draft from the attached saved project. Combine all requested operations in one ordered array. Use seconds on the timeline after previous operations. Trim KEEPS [start,end). Title overlays text. Card covers the frame. Recolor matches existing title text. Use #RRGGBB colors. Never renders or overwrites.",
+            """{"type":"object","properties":{"operations":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"object","properties":{"op":{"type":"string","enum":["trim","title","card","recolor"]},"start":{"type":"number"},"end":{"type":"number"},"text":{"type":"string"},"color":{"type":"string"},"background":{"type":"string"},"font":{"type":"string"},"size":{"type":"integer"}},"required":["op"],"additionalProperties":false}}},"required":["operations"],"additionalProperties":false}""",
+            IsReadOnly: false, AllowedInShowMode: false),
+
+        new("write_document",
+            "Write a full plain-text document, code, list or aligned diagram into the unique EMPTY visible editor in the active window. Preserve spaces and use real newlines. No element_id needed. Never overwrites existing text.",
+            """{"type":"object","properties":{"text":{"type":"string","minLength":1,"maxLength":12000}},"required":["text"],"additionalProperties":false}""",
+            IsReadOnly: false, AllowedInShowMode: false),
+
         new("set_text",
             "Replace all text in a verified editable element (element_id) with new text and verify readback.",
             """{"type":"object","properties":{"element_id":{"type":"string"},"text":{"type":"string"}},"required":["element_id","text"],"additionalProperties":false}""",
@@ -126,8 +146,8 @@ public static class DesktopToolRegistry
             IsReadOnly: false, AllowedInShowMode: false),
 
         new("scroll",
-            "Scroll vertically inside an element or the active window. Positive direction='down', negative='up'.",
-            """{"type":"object","properties":{"element_id":{"type":"string"},"direction":{"type":"string","enum":["up","down"]},"amount":{"type":"integer"}},"required":["direction"],"additionalProperties":false}""",
+            "Scroll the active page or a specific pane. Amount 1-10 wheel steps. Use element_id for a nested pane. Inspect updated content before another step.",
+            """{"type":"object","properties":{"element_id":{"type":"string"},"direction":{"type":"string","enum":["up","down","left","right"]},"amount":{"type":"integer"}},"required":["direction"],"additionalProperties":false}""",
             IsReadOnly: false, AllowedInShowMode: false),
 
         new("press_hotkey",
@@ -244,6 +264,57 @@ public static class DesktopToolRegistry
                 }
             }
 
+            if(toolName=="place_note")
+            {
+                var note=doc.RootElement;
+                if(!(note.TryGetProperty("clear",out var clear)&&clear.ValueKind==JsonValueKind.True) &&
+                    (!note.TryGetProperty("text",out var msg)||msg.ValueKind!=JsonValueKind.String||string.IsNullOrWhiteSpace(msg.GetString())||msg.GetString()!.Length>600))
+                    return new(false,"Supply up to 600 characters for the note.");
+                foreach(var key in new[]{"x","y"})
+                    if(note.TryGetProperty(key,out var val)&&(val.ValueKind!=JsonValueKind.Number||val.GetDouble() is <0 or >1))
+                        return new(false,"Use normalized note placement coordinates.");
+                if(note.TryGetProperty("size",out var size)&&(size.ValueKind!=JsonValueKind.Number||!size.TryGetInt32(out var sz)||sz is <14 or >64))
+                    return new(false,"Use text size 14–64.");
+            }
+            if(toolName=="draw_chart")
+            {
+                try{ ChartSpec.Parse(doc.RootElement); }
+                catch(ArgumentException e){return new(false,e.Message);}
+            }
+            if (toolName=="edit_timeline")
+            {
+                var items=doc.RootElement.GetProperty("operations");
+                if(items.ValueKind!=JsonValueKind.Array || items.GetArrayLength() is <1 or >24)
+                    return new(false,"Specify 1 to 24 operations.");
+                foreach(var item in items.EnumerateArray())
+                {
+                    if(item.ValueKind!=JsonValueKind.Object || !item.TryGetProperty("op",out var op) ||
+                        op.ValueKind!=JsonValueKind.String || op.GetString() is not ("trim" or "title" or "card" or "recolor"))
+                        return new(false,"Unsupported timeline operation.");
+                    if(item.EnumerateObject().Any(p=>p.Name is not ("op" or "start" or "end" or "text" or "color" or "background" or "font" or "size")))
+                        return new(false,"Unexpected operation parameter.");
+                    if(op.GetString()!="trim" && (!item.TryGetProperty("text",out var title) || title.ValueKind!=JsonValueKind.String || string.IsNullOrWhiteSpace(title.GetString()) || title.GetString()!.Length>500))
+                        return new(false,"Specify the exact title or card text.");
+                    if(op.GetString()!="recolor" && (!item.TryGetProperty("start",out var a) || !item.TryGetProperty("end",out var b) ||
+                        a.ValueKind!=JsonValueKind.Number || b.ValueKind!=JsonValueKind.Number || a.GetDouble()<0 || b.GetDouble()<=a.GetDouble() || b.GetDouble()>86400))
+                        return new(false,"Give the start and end in seconds.");
+                }
+            }
+            if (toolName is "write_document" or "set_text" or "insert_text")
+            {
+                var value=doc.RootElement.GetProperty("text");
+                if(value.ValueKind!=JsonValueKind.String || value.GetString()!.Length>12000 || value.GetString()!.Contains('\0'))
+                    return new(false,"Use a string up to 12000 characters.");
+            }
+            if (toolName == "scroll")
+            {
+                var direction = doc.RootElement.GetProperty("direction");
+                if (direction.ValueKind != JsonValueKind.String || direction.GetString() is not ("up" or "down" or "left" or "right"))
+                    return new(false, "Use up, down, left or right.");
+                if (doc.RootElement.TryGetProperty("amount", out var count) &&
+                    (count.ValueKind!=JsonValueKind.Number || !count.TryGetInt32(out int n) || n is <1 or >10))
+                    return new(false, "Use 1 to 10 scroll steps.");
+            }
             // Range validation for normalized coordinates
             foreach (var coord in new[] { "norm_x", "norm_y", "norm_w", "norm_h", "crop_x", "crop_y", "crop_w", "crop_h", "from_norm_x", "from_norm_y", "to_norm_x", "to_norm_y" })
             {

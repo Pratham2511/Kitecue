@@ -1,15 +1,20 @@
 param(
-    [string]$Version = "0.5.1"
+    [string]$Version = "0.6.1",
+    [switch]$UseRestoredEnvironment
 )
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $DotnetDir = Join-Path $RepoRoot ".build\dotnet"
+if ($UseRestoredEnvironment) {
+    if (!$env:DOTNET_ROOT -or !$env:NUGET_PACKAGES) { throw "Set DOTNET_ROOT and NUGET_PACKAGES for the restored SDK." }
+    $DotnetDir = $env:DOTNET_ROOT
+}
 $DotnetExe = Join-Path $DotnetDir "dotnet.exe"
 $env:DOTNET_ROOT = $DotnetDir
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 $env:DOTNET_NOLOGO = "1"
-$env:NUGET_PACKAGES = Join-Path $RepoRoot ".build\nuget"
+if (!$UseRestoredEnvironment) { $env:NUGET_PACKAGES = Join-Path $RepoRoot ".build\nuget" }
 $env:DOTNET_CLI_HOME = Join-Path $RepoRoot ".build\home"
 $env:DOTNET_MULTILEVEL_LOOKUP = "0"
 
@@ -39,7 +44,9 @@ $buildId = ([BitConverter]::ToString($sha.ComputeHash($ms)) -replace '-', '').To
 $ms.Dispose(); $sha.Dispose()
 
 Write-Host "Publishing self-contained folder $PkgName (buildId=$buildId)..."
-& $DotnetExe publish (Join-Path $RepoRoot "src\Kitecue.App\Kitecue.App.csproj") `
+$extra = @()
+if ($UseRestoredEnvironment) { $extra += "--no-restore" }
+& $DotnetExe publish @extra -m:1 (Join-Path $RepoRoot "src\Kitecue.App\Kitecue.App.csproj") `
     -c Release -r win-x64 --self-contained true `
     -p:PublishSingleFile=false -p:DebugSymbols=false -p:DebugType=None "-p:PathMap=$RepoRoot=/_/Kitecue" `
     "-p:KitecueBuildId=$buildId" `
@@ -52,7 +59,7 @@ Copy-Item -Force (Join-Path $RepoRoot "THIRD-PARTY-NOTICES.txt") (Join-Path $Out
 foreach ($entry in @("LICENSE", "NOTICE", "licenses", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md")) {
     Copy-Item -LiteralPath (Join-Path $RepoRoot $entry) -Recurse -Destination $OutDir
 }
-foreach ($item in @("brand/Kitecue.png", "docs/ready.png", "docs/reply-example.png", "docs/working-example.png", "docs/Kitecue-0.5.0-architecture.md")) {
+foreach ($item in @("brand/Kitecue.png", "docs/ready.png", "docs/caption.png", "docs/reply-example.png", "docs/working-example.png", "docs/Kitecue-0.5.0-architecture.md")) {
     $target = Join-Path $OutDir $item
     New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $RepoRoot $item) -Destination $target

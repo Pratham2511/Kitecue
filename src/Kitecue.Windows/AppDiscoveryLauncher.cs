@@ -176,8 +176,8 @@ public sealed class AppDiscoveryLauncher : IAppLauncher
         {
             string scratchDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kitecue", "Scratch");
             Directory.CreateDirectory(scratchDir);
-            string scratchFile = Path.Combine(scratchDir, $"kitecue-note-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
-            File.WriteAllText(scratchFile, string.Empty);
+            string scratchFile = Path.Combine(scratchDir, $"kitecue-note-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.txt");
+            using (new FileStream(scratchFile,FileMode.CreateNew,FileAccess.Write)) {}
             string expectedStem = Path.GetFileNameWithoutExtension(scratchFile);
             Process.Start(new ProcessStartInfo("notepad.exe", $"\"{scratchFile}\"") { UseShellExecute = true });
 
@@ -194,6 +194,7 @@ public sealed class AppDiscoveryLauncher : IAppLauncher
                     return match;
                 }
             }
+            return null; // Never fall through into an unrelated open document.
         }
 
         return await FocusOrLaunchAsync(appQuery, uia, cancellationToken).ConfigureAwait(false);

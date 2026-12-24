@@ -36,6 +36,7 @@ public sealed class KitecueSettings
     public int MaxActionsPerTask { get; set; } = 20;
     public int MaxProviderRequestsPerTask { get; set; } = 25;
     public int MaxTaskDurationSeconds { get; set; } = 120;
+    public int SpeechPauseMs { get; set; } = 1400;
     public string ListeningMode { get; set; } = "ContinuousEchoGated"; // "ClickToTalk", "PushToTalk", "ContinuousEchoGated"
     public string InteractionModeOverride { get; set; } = "Auto"; // "Auto", "Ask", "Show", "Do"
     public string? KdenliveInstallOverride { get; set; }

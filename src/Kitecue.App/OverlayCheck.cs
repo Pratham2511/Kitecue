@@ -108,6 +108,10 @@ public partial class App
         view.Display("Done","Yes, I can hear you.","Can you hear me?");
         await Task.Delay(240);
         Snapshot(view,Path.Combine(folder,"reply-example.png"));
+        Snapshot(view.Replies,Path.Combine(folder,"floating.png"));
+        view.Replies.TryCommand("set your text to 38",false);
+        await Task.Delay(180);
+        Snapshot(view.Replies,Path.Combine(folder,"large.png"));
         view.Close();
         return live && heard && stopped && typed ? 0 : 1;
     }

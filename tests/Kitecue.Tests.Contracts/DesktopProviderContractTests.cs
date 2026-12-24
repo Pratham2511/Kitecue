@@ -41,7 +41,7 @@ public sealed class DesktopProviderContractTests
                     "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"{\\\"window_title\\\":\"}\n\n" +
                     "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"\\\"Notepad\\\"}\"}\n\n" +
                     "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_1\",\"arguments\":\"{\\\"window_title\\\":\\\"Notepad\\\"}\"}\n\n" +
-                    "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5\",\"usage\":{\"input_tokens\":40,\"output_tokens\":12}}}\n\n";
+                    "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5\",\"usage\":{\"input_tokens\":40,\"output_tokens\":12,\"input_tokens_details\":{\"cached_tokens\":24}}}}\n\n";
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new FragmentedStreamContent(sse1, 8) });
             }
 
@@ -76,7 +76,7 @@ public sealed class DesktopProviderContractTests
         var tc = Assert.Single(evs1, e => e.Kind == "tool_call");
         Assert.Equal("call_1", tc.ToolCallId);
         Assert.Equal("inspect_window", tc.ToolName);
-        Assert.Contains(evs1, e => e.Kind == "usage" && e.PromptTokens == 40);
+        Assert.Contains(evs1, e => e.Kind == "usage" && e.PromptTokens == 40 && e.CompletionTokens == 12 && e.CachedTokens == 24);
         Assert.Contains(evs1, e => e.Kind == "done");
 
         // Turn 2 partial stream: zero tool_call emitted, incomplete_stream error emitted!

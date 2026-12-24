@@ -565,8 +565,10 @@ public sealed class ChatGptPlan : IModelProvider
                         {
                             int pt = uObj.TryGetProperty("input_tokens", out var pte) && pte.TryGetInt32(out int ptv) ? ptv : 0;
                             int ctok = uObj.TryGetProperty("output_tokens", out var cte) && cte.TryGetInt32(out int ctv) ? ctv : 0;
+                            int cached = uObj.TryGetProperty("input_tokens_details", out var itd) && itd.ValueKind == JsonValueKind.Object &&
+                                         itd.TryGetProperty("cached_tokens", out var cche) && cche.TryGetInt32(out int cchv) ? cchv : 0;
                             usage.RecordUsage(pt, ctok, null);
-                            yield return new ProviderStreamEvent("usage", PromptTokens: pt, CompletionTokens: ctok, EffectiveModel: effectiveModel, EffectiveRoute: "/v1/responses");
+                            yield return new ProviderStreamEvent("usage", PromptTokens: pt, CompletionTokens: ctok, EffectiveModel: effectiveModel, EffectiveRoute: "/v1/responses", CachedTokens: cached);
                         }
                         yield return new ProviderStreamEvent("done", EffectiveModel: effectiveModel, EffectiveRoute: "/v1/responses");
                         yield break;

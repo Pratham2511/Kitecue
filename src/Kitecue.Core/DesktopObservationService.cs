@@ -28,6 +28,7 @@ public sealed class DesktopObservationService
 
     private ObservationSnapshot? _latest;
     private CapturedImage? _latestCapture;
+    private WindowIdentity? _captureTarget;
 
     public DesktopObservationService(
         IUiaBroker uia,
@@ -73,11 +74,24 @@ public sealed class DesktopObservationService
         }
 
         long obsId = _reducer.NextObservationId();
-        var obs = await _uia.ObserveWindowAsync(window, obsId, ct).ConfigureAwait(false);
-        if (obs is null) return null;
+        UiObservation? obs;
+        try { obs = await _uia.ObserveWindowAsync(window, obsId, ct).ConfigureAwait(false); }
+        catch (TimeoutException) when (!ct.IsCancellationRequested) { obs = null; }
+        ct.ThrowIfCancellationRequested();
+        if (obs is null || !obs.Window.MatchesSameWindow(window))
+        {
+            lock (_gate)
+            {
+                _cache.Remove(window.Hwnd);
+                _latest = null;
+                _latestCapture = null;
+                _captureTarget = null;
+            }
+            return null;
+        }
 
         string? docText = null;
-        if (!obs.Elements.Any(e => !e.IsPrivate && !string.IsNullOrEmpty(e.Value) && e.Value.Length > 20))
+        if (!obs.Partial && !obs.Elements.Any(e => !e.IsPrivate && !string.IsNullOrEmpty(e.Value) && e.Value.Length > 20))
         {
             var docEl = obs.Elements.FirstOrDefault(e =>
                 !e.IsPrivate &&
@@ -86,7 +100,7 @@ public sealed class DesktopObservationService
             if (docEl is not null)
             {
                 try { docText = await _uia.ReadDocumentTextAsync(window, docEl, ct).ConfigureAwait(false); }
-                catch { }
+                catch (Exception) when (!ct.IsCancellationRequested) { }
             }
         }
 
@@ -145,6 +159,7 @@ public sealed class DesktopObservationService
         {
             changed = _latestCapture is null || _latest?.CaptureHash != hash;
             _latestCapture = img;
+            _captureTarget = window;
             if (_latest is not null && _latest.Ui.Window.Hwnd == window.Hwnd)
             {
                 _latest = _latest with { Capture = img, CaptureHash = hash };
@@ -160,7 +175,12 @@ public sealed class DesktopObservationService
     public PointD? MapNormalizedImagePointToScreenPx(double normX, double normY, WindowIdentity fallbackWindow)
     {
         CapturedImage? cap;
-        lock (_gate) cap = _latestCapture;
+        lock (_gate)
+        {
+            cap = _latestCapture;
+            if (cap != null && (_captureTarget?.MatchesSameWindow(fallbackWindow) != true ||
+                _captureTarget.BoundsPx != fallbackWindow.BoundsPx || cap.IsBlackOrBlank)) return null;
+        }
         if (cap is not null && cap.Width > 0 && cap.Height > 0)
         {
             var norm = new PointD(Math.Clamp(normX, 0.0, 1.0), Math.Clamp(normY, 0.0, 1.0));
@@ -183,11 +203,6 @@ public sealed class DesktopObservationService
         {
             if (_latest is not null && _latest.Ui.FindElement(elementId) is { } found)
                 return found;
-            foreach (var snap in _cache.Values)
-            {
-                if (snap.Ui.FindElement(elementId) is { } alt)
-                    return alt;
-            }
             return null;
         }
     }
@@ -224,7 +239,7 @@ public sealed class DesktopObservationService
         // Prioritize interactive & value-bearing controls (Buttons, Edits, Documents, MenuItems, Results)
         // ahead of structural containers (Pane, Group, Custom) so deep UWP/WinUI3 apps (Calculator, Explorer, Settings)
         // never lose their buttons to container noise.
-        static int Priority(UiElementInfo e) => e.ControlType switch
+        static int Priority(UiElementInfo e) => e.ScrollY.HasValue || e.ScrollX.HasValue ? -1 : e.ControlType switch
         {
             "Button" or "Edit" or "Document" or "MenuItem" or "CheckBox" or "RadioButton" or "ComboBox" or "TabItem" or "ListItem" or "TreeItem" or "Hyperlink" => 0,
             "Text" when !string.IsNullOrEmpty(e.AutomationId) || !string.IsNullOrEmpty(e.Value) => 1,
@@ -254,7 +269,7 @@ public sealed class DesktopObservationService
                 name = Truncate(e.Name, 90),
                 autoId = string.IsNullOrEmpty(e.AutomationId) ? null : Truncate(e.AutomationId, 60),
                 val = e.IsPrivate ? "[REDACTED]" : (e.Value is null ? null : Truncate(e.Value, 600)),
-                enabled = e.IsEnabled,
+                enabled = e.IsEnabled, scrollY=e.ScrollY, scrollX=e.ScrollX,
                 patterns = e.SupportedPatterns.Count > 0 ? string.Join(",", e.SupportedPatterns) : null,
                 rect = $"{Math.Round(e.BoundsPx.X)},{Math.Round(e.BoundsPx.Y)},{Math.Round(e.BoundsPx.Width)}x{Math.Round(e.BoundsPx.Height)}"
             })
@@ -273,6 +288,7 @@ public sealed class DesktopObservationService
                 modal = obs.HasModalDialog ? (obs.ModalTitle ?? "Modal") : null
             },
             documentText = string.IsNullOrEmpty(docText) ? null : Truncate(docText, 2400),
+            partial = obs.Partial,
             totalElements = obs.Elements.Count,
             shownElements = relevant.Count,
             elements = relevant

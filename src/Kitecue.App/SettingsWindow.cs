@@ -43,16 +43,17 @@ public sealed partial class SettingsWindow : Window
         _usage = usage ?? new SessionUsageTracker();
         _capResolver = new ModelCapabilityResolver(_capStore, new SystemClock());
 
-        Title = "Kitecue 0.5.1  ·  Settings";
+        Title = "Kitecue 0.6.1  ·  Settings";
         Width = Math.Min(720, SystemParameters.WorkArea.Width);
-        Height = Math.Min(660, SystemParameters.WorkArea.Height);
+        Height = Math.Min(735, SystemParameters.WorkArea.Height);
         FontSize = 14;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = _ink;
+        Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/Kitecue;component/SettingsTheme.xaml", UriKind.Relative) });
+        Background = new LinearGradientBrush(WpfColor.FromRgb(222,241,240),WpfColor.FromRgb(233,236,246),58);
         Foreground = _paleMint;
         FontFamily = new System.Windows.Media.FontFamily("Segoe UI Variable, Segoe UI");
 
-        var tabs = new System.Windows.Controls.TabControl { Margin = new Thickness(12), Background = _ink, BorderThickness = new Thickness(0) };
+        var tabs = new System.Windows.Controls.TabControl { Margin = new Thickness(18,6,18,12), Background = _ink, BorderThickness = new Thickness(0) };
 
         tabs.Items.Add(MakeTab("Voice", BuildVoicePage()));
         tabs.Items.Add(MakeTab("Models", BuildModelsPage()));
@@ -62,7 +63,7 @@ public sealed partial class SettingsWindow : Window
 
         var btnSave = new WpfButton
         {
-            Content = "Save Settings",
+            Content = "Save settings",
             Background = _mint,
             Foreground = _ink,
             FontWeight = FontWeights.Bold,
@@ -74,8 +75,19 @@ public sealed partial class SettingsWindow : Window
         btnSave.Click += (_, _) => { SettingsStore.Save(_settings); Close(); };
 
         var dock = new DockPanel();
-        DockPanel.SetDock(btnSave, Dock.Bottom);
-        dock.Children.Add(btnSave);
+        var title = new StackPanel { Orientation=System.Windows.Controls.Orientation.Horizontal, Margin=new Thickness(22,15,18,7) };
+        title.Children.Add(new System.Windows.Controls.Image { Source=new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/Kitecue.png")), Width=34, Height=34 });
+        title.Children.Add(new TextBlock { Text="Kitecue", FontSize=22, FontWeight=FontWeights.SemiBold, Margin=new Thickness(10,1,12,0), Foreground=_paleMint });
+        title.Children.Add(new TextBlock { Text="Settings", Foreground=new SolidColorBrush(WpfColor.FromRgb(64,85,103)), VerticalAlignment=VerticalAlignment.Center });
+        DockPanel.SetDock(title,Dock.Top);
+        dock.Children.Add(title);
+        var footer = new DockPanel {Margin=new Thickness(22,0,6,0)};
+        DockPanel.SetDock(footer,Dock.Bottom);
+        dock.Children.Add(footer);
+        DockPanel.SetDock(btnSave,Dock.Right);
+        footer.Children.Add(btnSave);
+        footer.Children.Add(Label("Use the ••• menu on the floating bar to size and position replies."));
+
         dock.Children.Add(tabs);
         Content = dock;
     }
@@ -84,7 +96,7 @@ public sealed partial class SettingsWindow : Window
     {
         var item = new TabItem
         {
-            Header = header, Padding = new Thickness(14, 9, 14, 9), Foreground = WpfBrushes.Black,
+            Header = header, Padding = new Thickness(12, 8, 12, 8), Foreground = WpfBrushes.Black,
             Content = new ScrollViewer { Content = content, Padding = new Thickness(14), VerticalScrollBarVisibility = ScrollBarVisibility.Auto }
         };
         AutomationProperties.SetName(item, $"{header} settings");
@@ -263,6 +275,15 @@ public sealed partial class SettingsWindow : Window
             _settings.ListeningMode = listenMode.SelectedIndex switch { 1 => "PushToTalk", 2 => "ContinuousEchoGated", _ => "ClickToTalk" };
         };
         sp.Children.Add(listenMode);
+        sp.Children.Add(SubHeader("Pause before acting"));
+        var pause = new WpfComboBox { Padding = new Thickness(8), Margin = new Thickness(0,4,0,8) };
+        pause.Items.Add("Quick · 0.9 seconds");
+        pause.Items.Add("Natural · 1.4 seconds");
+        pause.Items.Add("More time · 2.2 seconds");
+        pause.SelectedIndex = _settings.SpeechPauseMs switch { 900 => 0, 2200 => 2, _ => 1 };
+        pause.SelectionChanged += (_, _) => _settings.SpeechPauseMs = pause.SelectedIndex switch { 0 => 900, 2 => 2200, _ => 1400 };
+        System.Windows.Automation.AutomationProperties.SetName(pause, "Pause before acting");
+        sp.Children.Add(pause);
 
         sp.Children.Add(SubHeader("Speech recognition"));
         var models = new WpfComboBox { Padding = new Thickness(9), Margin = new Thickness(0, 4, 0, 10) };
@@ -479,7 +500,7 @@ public sealed partial class SettingsWindow : Window
             var chat = new ChatGptPlan(_credentials);
             var snap = _usage.GetSnapshot();
             outText.Text =
-                $"Kitecue 0.5.1 Health Report (redacted — zero secrets):\n" +
+                $"Kitecue 0.6.1 Health Report (redacted — zero secrets):\n" +
                 $"• Microphones: {mics.Count} active\n" +
                 $"• Permission mode: {_settings.PermissionMode}\n" +
                 $"• Active provider: {(_settings.LocalOnlyMode ? "Local only" : $"{_settings.ActivePlannerProvider} ({_settings.GetActiveModelId()})")}\n" +
@@ -519,7 +540,7 @@ public sealed partial class SettingsWindow : Window
         return sp;
     }
 
-    private TextBlock Header(string text) => new() { Text = text, FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = _paleMint, Margin = new Thickness(0, 0, 0, 10) };
+    private TextBlock Header(string text) => new() { Text = text, FontSize = 21, FontWeight = FontWeights.SemiBold, Foreground = _paleMint, Margin = new Thickness(0, 0, 0, 10) };
     private TextBlock SubHeader(string text) => new() { Text = text, FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = _mint, Margin = new Thickness(0, 10, 0, 4) };
     private TextBlock Label(string text) => new() { Foreground = _paleMint, Text = text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 3) };
     private WpfButton Btn(string text) => new() { Content = text, Background = _surface, Foreground = _paleMint, Padding = new Thickness(10, 5, 10, 5), Margin = new Thickness(0, 0, 6, 0), BorderThickness = new Thickness(0) };

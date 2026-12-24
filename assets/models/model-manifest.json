@@ -1,31 +1,32 @@
-{
-  "models": [
-    {
-      "id": "silero-vad-v5",
-      "file": "silero_vad.onnx",
-      "license": "MIT",
-      "source": "https://github.com/snakers4/silero-vad",
-      "sizeBytes": 2204103,
-      "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
-      "bundledInPackage": true
-    },
-    {
-      "id": "whisper-base.en-q5_1",
-      "file": "ggml-base.en-q5_1.bin",
-      "license": "MIT",
-      "source": "https://huggingface.co/ggerganov/whisper.cpp",
-      "sizeBytes": 59721011,
-      "sha256": "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
-      "bundledInPackage": true
-    },
-    {
-      "id": "whisper-small-q5_1",
-      "file": "ggml-small-q5_1.bin",
-      "license": "MIT",
-      "source": "https://huggingface.co/ggerganov/whisper.cpp",
-      "sizeBytes": 190085487,
-      "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
-      "bundledInPackage": true
-    }
-  ]
+﻿{
+    "recordedAtUtc":  "2026-12-21T07:05:33.3263957Z",
+    "models":  [
+                   {
+                       "id":  "silero-vad-v5",
+                       "file":  "silero_vad.onnx",
+                       "license":  "MIT",
+                       "source":  "https://github.com/snakers4/silero-vad",
+                       "sizeBytes":  2204103,
+                       "sha256":  "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+                       "bundledInPackage":  true
+                   },
+                   {
+                       "id":  "whisper-base.en-q5_1",
+                       "file":  "ggml-base.en-q5_1.bin",
+                       "license":  "MIT",
+                       "source":  "https://huggingface.co/ggerganov/whisper.cpp",
+                       "sizeBytes":  59721011,
+                       "sha256":  "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
+                       "bundledInPackage":  false
+                   },
+                   {
+                       "id":  "whisper-small-q5_1",
+                       "file":  "ggml-small-q5_1.bin",
+                       "license":  "MIT",
+                       "source":  "https://huggingface.co/ggerganov/whisper.cpp",
+                       "sizeBytes":  190085487,
+                       "sha256":  "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+                       "bundledInPackage":  false
+                   }
+               ]
 }

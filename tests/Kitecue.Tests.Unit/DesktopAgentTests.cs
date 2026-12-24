@@ -174,12 +174,119 @@ public sealed class DesktopAgentTests
         if(tool=="race") Assert.True(result.Cancelled);
     }
 
+    [Fact]
+    public async Task ExpiredObservationCannotProvideStaleControlsAndNextScanRecovers()
+    {
+        var clock=new FakeClock();
+        var window=new WindowIdentity(55,500,clock.UtcNow,"TestApp","Test",new RectD(0,0,600,400),true,false);
+        using var uia=new StubUia(window);
+        var observer=new DesktopObservationService(uia,null,new StubOverlay(),new SessionReducer(clock));
+        var ct=TestContext.Current.CancellationToken;
+        Assert.NotNull(await observer.ObserveWindowAsync(window,ct:ct));
+        Assert.NotNull(observer.ResolveElement("e1"));
+        uia.Timeout=true;
+        Assert.Null(await observer.ObserveWindowAsync(window,ct:ct));
+        Assert.Null(observer.Latest);
+        Assert.Null(observer.ResolveElement("e1"));
+        uia.Timeout=false;
+        Assert.NotNull(await observer.ObserveWindowAsync(window,forceFresh:false,ct:ct));
+        Assert.NotNull(observer.ResolveElement("e1"));
+    }
+
+    [Fact]
+    public void TaskMetricsLogger_WritesSafeMetricsOnly_AndAccumulatesCachedTokens()
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), $"kitecue_metrics_{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            var entry = new TaskMetricsEntry(
+                TimestampUtc: new DateTimeOffset(2026, 12, 24, 12, 0, 0, TimeSpan.Zero),
+                Provider: "chatgpt",
+                Model: "gpt-6-sol",
+                Effort: "low",
+                Requests: 3,
+                InputTokens: 4200,
+                CachedTokens: 2800,
+                OutputTokens: 190,
+                ModelMs: 1850.5,
+                TotalMs: 2410.2,
+                Actions: 2,
+                Outcome: "Done");
+
+            TaskMetricsLogger.Append(tmp, entry);
+            string raw = File.ReadAllText(tmp);
+            Assert.Contains("\"model\":\"gpt-6-sol\"", raw);
+            Assert.Contains("\"effort\":\"low\"", raw);
+            Assert.Contains("\"requests\":3", raw);
+            Assert.Contains("\"inputTokens\":4200", raw);
+            Assert.Contains("\"cachedTokens\":2800", raw);
+            Assert.Contains("\"outputTokens\":190", raw);
+            Assert.Contains("\"modelMs\":1850.5", raw);
+            Assert.Contains("\"totalMs\":2410.2", raw);
+
+            var read = TaskMetricsLogger.ReadAll(tmp);
+            Assert.Single(read);
+            Assert.Equal(entry, read[0]);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public async Task Orchestrator_AccumulatesCachedTokensIntoMetrics()
+    {
+        var clock = new FakeClock();
+        var win = new WindowIdentity(55, 500, clock.UtcNow, "TestApp", "Test Window", new RectD(0, 0, 600, 400), true, false);
+        using var uia = new StubUia(win);
+        var reducer = new SessionReducer(clock);
+        var policy = new AuthorityPolicy();
+        var observer = new DesktopObservationService(uia, null, new StubOverlay(), reducer);
+        var orchestrator = new DesktopAgentOrchestrator(
+            uia, new StubInput(), new StubLauncher(win), new StubOverlay(), observer, policy, reducer,
+            new AgentConversationMemory(), new InterruptionController(),
+            () => [],
+            clock);
+        var caps = new ModelCapabilityProfile("stub", "m",
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.Unavailable,
+            CapabilityStatus.VerifiedForRole, "text+tools");
+
+        var provider = new UsageStubProvider();
+        var res = await orchestrator.RunTaskAsync(provider, "m", caps, "What is 2 + 2?",
+            externalCt: TestContext.Current.CancellationToken);
+
+        Assert.True(res.Succeeded);
+        Assert.Equal(1, res.Metrics.ProviderRequests);
+        Assert.Equal(500, res.Metrics.PromptTokens);
+        Assert.Equal(320, res.Metrics.CachedTokens);
+        Assert.Equal(45, res.Metrics.CompletionTokens);
+    }
+
+    private sealed class UsageStubProvider : IModelProvider
+    {
+        public string ProviderId => "stub";
+        public string DisplayName => "Stub";
+        public Task<IReadOnlyList<ProviderModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<ProviderModelInfo>>([]);
+        public Task<CapabilityProbeResult> ProbeCapabilityAsync(string m, ModelRole r, CancellationToken ct) => Task.FromResult(new CapabilityProbeResult(r, CapabilityStatus.VerifiedForRole, "ok", 1));
+        public async IAsyncEnumerable<ProviderStreamEvent> StreamTurnAsync(ProviderTurnRequest r, [EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.Yield();
+            yield return new ProviderStreamEvent("text", TextDelta: "4");
+            yield return new ProviderStreamEvent("usage", PromptTokens: 500, CompletionTokens: 45, CachedTokens: 320);
+            yield return new ProviderStreamEvent("done");
+        }
+    }
+
     private sealed class StubUia(WindowIdentity win) : IUiaBroker
     {
         public Task<WindowIdentity?> GetForegroundWindowAsync(CancellationToken ct) => Task.FromResult<WindowIdentity?>(win);
         public Task<IReadOnlyList<WindowIdentity>> ListTopLevelWindowsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<WindowIdentity>>([win,win with { Title="Other private title" }]);
+        public bool Timeout;
         public Task<UiObservation?> ObserveWindowAsync(WindowIdentity w, long id, CancellationToken ct) =>
-            Task.FromResult<UiObservation?>(new UiObservation(id, DateTimeOffset.UtcNow, TimeSpan.Zero, w,
+            Timeout ? throw new TimeoutException() : Task.FromResult<UiObservation?>(new UiObservation(id, DateTimeOffset.UtcNow, TimeSpan.Zero, w,
                 [new UiElementInfo("e1", "Button", "OK", "okBtn", new RectD(20, 20, 80, 30), true, false, false, false, null, ["Invoke"], 1),
                  new UiElementInfo("e2","Edit","Fixture","edit",new RectD(40,60,100,30),true,false,false,false,"",["Value"],1)], false, null));
         public int Invocations;

@@ -21,7 +21,7 @@ internal static class VoiceTurn
             throw new InvalidOperationException("Speech model missing or damaged. Choose an installed model in Settings or restore the full app folder.");
 
         using var vad = new SileroVadEngine(Path.Combine(models, "silero_vad.onnx"));
-        var detector = new SpeechSegmenter(vad, minSpeechMs: 100, trailingSilenceMs: 610);
+        var detector = new SpeechSegmenter(vad, minSpeechMs: 100, trailingSilenceMs: release.CanBeCanceled ? 65000 : Math.Clamp(settings.SpeechPauseMs,900,2200), maxUtteranceMs: 60000);
         float[]? speech = null;
         string? failure = null;
         detector.UtteranceFinalized += (pcm, _, _) => speech ??= pcm;
@@ -60,7 +60,7 @@ internal static class VoiceTurn
             started.Report(device?.FriendlyName ?? "Windows microphone");
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             using var onRelease = release.Register(() => queue.Writer.TryComplete());
-            deadline.CancelAfter(TimeSpan.FromSeconds(18));
+            deadline.CancelAfter(TimeSpan.FromSeconds(65));
             try
             {
                 await foreach (var frame in queue.Reader.ReadAllAsync(deadline.Token))
@@ -89,7 +89,9 @@ internal static class VoiceTurn
         if (release.IsCancellationRequested && speech is null) detector.FlushIfInSpeech(TimeSpan.Zero);
         if (speech is null) throw new InvalidOperationException("No speech detected. Try again.");
         decoding();
-        await using var asr = new WhisperAsrEngine(files.GetModelPath(entry), new SystemClock());
+        await using var asr = new WhisperAsrEngine(files.GetModelPath(entry), new SystemClock(),
+            settings.WhisperBackend == "VulkanThenCpu" ? WhisperBackendPreference.VulkanThenCpu : WhisperBackendPreference.Cpu,
+            settings.Language);
         var transcript = await asr.TranscribeAsync(speech, null, ct);
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(transcript.NormalizedText))

@@ -10,6 +10,68 @@ namespace Kitecue.App;
 
 public partial class App
 {
+    private async Task<int> CheckPausesAsync(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        float[] Clip(string text)
+        {
+            string wav = Path.Combine(folder,Guid.NewGuid().ToString("N")+".wav");
+            try
+            {
+                using(var synth = new SpeechSynthesizer()) { synth.SetOutputToWaveFile(wav); synth.Speak(text); }
+                var raw = ReplayAudioSource.LoadWavAs16kMono(wav);
+                return raw[Array.FindIndex(raw,s=>Math.Abs(s)>0.003f)..(Array.FindLastIndex(raw,s=>Math.Abs(s)>0.003f)+1)];
+            }
+            finally { File.Delete(wav); }
+        }
+        var first=Clip("Open the calculator");
+        var second=Clip("and then open the calendar.");
+        var heard=new ConcurrentQueue<string>();
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var ct=deadline.Token;
+        var pipeline=new ContinuousVoiceSession();
+        await using var replay=new ReplayAudioSource(new SystemClock());
+        var watch=Stopwatch.StartNew();
+        long finalAt=0;
+        var settings=new KitecueSettings { SelectedAsrModel="ggml-small-q5_1.bin" };
+        var loop=Task.Run(()=>pipeline.RunAsync(replay,settings,s=>{if(s=="Transcribing")Interlocked.Exchange(ref finalAt,watch.ElapsedMilliseconds);},_=>{},
+            s=>{heard.Enqueue(s);return Task.CompletedTask;},ct));
+        var rows=new List<object>();
+        bool ok=true;
+        try
+        {
+            while(!replay.IsCapturing && !loop.IsCompleted) await Task.Delay(15,ct);
+            if(loop.IsCompleted) await loop;
+            foreach(var gap in new[]{350,750,1100})
+            {
+                int before=heard.Count;
+                float[] pcm=[..new float[4800],..first,..new float[gap*16],..second,..new float[28000]];
+                bool early=false;
+                for(int j=0;j<pcm.Length;j+=512)
+                {
+                    replay.FeedSamples16kMono(pcm.AsSpan(j,Math.Min(512,pcm.Length-j)),0);
+                    await Task.Delay(31,ct);
+                    if(j<pcm.Length-28000 && heard.Count!=before) early=true;
+                }
+                await pipeline.WaitForSpeechAsync(ct);
+                if(loop.IsCompleted) await loop;
+                var parts=heard.Skip(before).ToArray();
+                var text=string.Join(" ",parts).ToLowerInvariant();
+                int i=text.IndexOf("calculator",StringComparison.Ordinal);
+                bool pass=!early && parts.Length==1 && i>=0 && text.IndexOf("calendar",StringComparison.Ordinal)>i;
+                rows.Add(new{gap,early,parts,pass,decodeWaitMs=watch.ElapsedMilliseconds-Interlocked.Read(ref finalAt)});
+                ok &= pass;
+            }
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            try { await loop; } catch(OperationCanceledException) { }
+        }
+        File.WriteAllText(Path.Combine(folder,"pauses.json"), JsonSerializer.Serialize(new{ok,rows}));
+        return ok?0:1;
+    }
+
     // No desktop executor, cloud provider or physical microphone is instantiated by this check.
     private async Task<int> CheckContinuousVoiceAsync(string folder)
     {
@@ -57,7 +119,7 @@ public partial class App
                 replay.FeedSamples16kMono(pcm.AsSpan(j,Math.Min(512,pcm.Length-j)),0);
                 await Task.Delay(31,ct);
             }
-            replay.FeedSamples16kMono([],1050);
+            replay.FeedSamples16kMono([],1700);
             for(int j=0;j<200 && heard.Count==before && !loop.IsCompleted;j++) await Task.Delay(20,ct);
             if(loop.IsCompleted) await loop;
             var result=heard.Skip(before).FirstOrDefault();

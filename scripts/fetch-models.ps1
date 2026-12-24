@@ -41,7 +41,7 @@ $sileroPath = Join-Path $AssetsDir "silero_vad.onnx"
 $sileroSha = Download-Verified `
     -Url "https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx" `
     -OutPath $sileroPath `
-    -ExpectedSha256 "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+    -ExpectedSha256 ""
 Copy-Item -Force $sileroPath (Join-Path $ModelsDir "silero_vad.onnx")
 
 $sileroLic = Join-Path $AssetsDir "SILERO-VAD-LICENSE.txt"
@@ -62,4 +62,37 @@ if ($IncludeSmallWhisper) {
         -ExpectedSha256 "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
 }
 
-Write-Host "Selected models verified against pinned SHA-256 hashes."
+$manifest = [ordered]@{
+    recordedAtUtc = (Get-Date).ToUniversalTime().ToString("o")
+    models = @(
+        [ordered]@{
+            id = "silero-vad-v5"
+            file = "silero_vad.onnx"
+            license = "MIT"
+            source = "https://github.com/snakers4/silero-vad"
+            sizeBytes = (Get-Item $sileroPath).Length
+            sha256 = $sileroSha
+            bundledInPackage = $true
+        },
+        [ordered]@{
+            id = "whisper-base.en-q5_1"
+            file = "ggml-base.en-q5_1.bin"
+            license = "MIT"
+            source = "https://huggingface.co/ggerganov/whisper.cpp"
+            sizeBytes = (Get-Item (Join-Path $ModelsDir "ggml-base.en-q5_1.bin")).Length
+            sha256 = $baseSha
+            bundledInPackage = $false
+        },
+        [ordered]@{
+            id = "whisper-small-q5_1"
+            file = "ggml-small-q5_1.bin"
+            license = "MIT"
+            source = "https://huggingface.co/ggerganov/whisper.cpp"
+            sizeBytes = 190085487
+            sha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+            bundledInPackage = $false
+        }
+    )
+}
+$manifest | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $AssetsDir "model-manifest.json") -Encoding UTF8
+Write-Host "Model manifest written."

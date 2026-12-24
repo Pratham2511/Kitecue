@@ -179,11 +179,10 @@ public sealed class WhisperAsrEngine : IAsr
             var builder = _factory.CreateBuilder()
                 .WithLanguage(_language)
                 .WithThreads(Math.Max(2, Math.Min(6, Environment.ProcessorCount / 2)))
-                .WithNoContext()
-                .WithSingleSegment();
+                .WithNoContext();
 
             // Whisper encoder positions are 20 ms each. Keep padding around short commands.
-            if (ShortCommands && samples16kMono.Length < 16000 * 20)
+            if (ShortCommands && samples16kMono.Length < 16000 * 18)
                 builder = builder.WithAudioContextSize(Math.Clamp((samples16kMono.Length / 320 + 160 + 63) / 64 * 64, 384, 1500));
 
             if (vocabularyBias is { Count: > 0 })

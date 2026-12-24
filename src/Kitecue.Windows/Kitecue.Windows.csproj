@@ -6,6 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Kitecue.Tests.Windows" />
     <ProjectReference Include="..\Kitecue.Core\Kitecue.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

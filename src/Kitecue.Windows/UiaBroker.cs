@@ -38,7 +38,7 @@ public sealed class UiaBroker : IUiaBroker
     {
         lock (_workerLock)
         {
-            if (_disposed) return;
+            if (_disposed || _workQueue is not null) return;
             var q = new BlockingCollection<Action<UIA3Automation>>(boundedCapacity: 32);
             _workQueue = q;
             _mtaThread = new Thread(() =>
@@ -59,10 +59,11 @@ public sealed class UiaBroker : IUiaBroker
         }
     }
 
-    private void RestartWorker()
+    private void RestartWorker(BlockingCollection<Action<UIA3Automation>>? expired)
     {
         lock (_workerLock)
         {
+            if (!ReferenceEquals(expired, _workQueue)) return;
             try { _workQueue?.CompleteAdding(); } catch { }
             _workQueue = null;
             _mtaThread = null;
@@ -70,7 +71,7 @@ public sealed class UiaBroker : IUiaBroker
         StartWorker();
     }
 
-    private async Task<T> RunOnMtaAsync<T>(Func<UIA3Automation, T> work, CancellationToken ct)
+    private async Task<T> RunOnMtaAsync<T>(Func<UIA3Automation, CancellationToken, T> work, CancellationToken ct)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -83,19 +84,26 @@ public sealed class UiaBroker : IUiaBroker
             lock (_workerLock) q = _workQueue;
         }
 
-        if (q is null || !q.TryAdd(auto =>
-        {
-            if (ct.IsCancellationRequested) { tcs.TrySetCanceled(ct); return; }
-            try { tcs.TrySetResult(work(auto)); }
-            catch (Exception ex) { tcs.TrySetException(ex); }
-        }, 500, ct))
-        {
-            RestartWorker();
-            throw new TimeoutException("UIA MTA worker queue was saturated; worker restarted.");
-        }
-
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(_callTimeout);
+        var deadline = timeoutCts.Token;
+        bool accepted;
+        try
+        {
+            accepted = q is not null && q.TryAdd(auto =>
+            {
+                if (deadline.IsCancellationRequested || _disposed || !ReferenceEquals(q,Volatile.Read(ref _workQueue)))
+                {
+                    if (deadline.IsCancellationRequested) tcs.TrySetCanceled(deadline);
+                    else tcs.TrySetException(new TimeoutException("Retired UI Automation worker."));
+                    return;
+                }
+                try { tcs.TrySetResult(work(auto, deadline)); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            }, 0, ct);
+        }
+        catch (InvalidOperationException) { accepted = false; }
+        if (!accepted) throw new TimeoutException("UI Automation is busy.");
         try
         {
             return await tcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
@@ -103,7 +111,7 @@ public sealed class UiaBroker : IUiaBroker
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             // UIA provider hung: spin up a fresh MTA worker so future calls stay responsive
-            RestartWorker();
+            RestartWorker(q);
             throw new TimeoutException($"UIA operation timed out after {_callTimeout.TotalMilliseconds:0} ms; restarted MTA worker.");
         }
     }
@@ -137,9 +145,11 @@ public sealed class UiaBroker : IUiaBroker
 
     public Task<UiObservation?> ObserveWindowAsync(WindowIdentity window, long observationId, CancellationToken cancellationToken)
     {
-        return RunOnMtaAsync<UiObservation?>(auto =>
+        return RunOnMtaAsync<UiObservation?>((auto, deadline) =>
         {
             if (Win32Native.IsSecureDesktopOrLocked()) return null;
+            var timer = Stopwatch.StartNew();
+            var budgetMs = Math.Min(1350, _callTimeout.TotalMilliseconds * 0.65);
             var root = auto.FromHandle(window.Hwnd);
             if (root is null) return null;
 
@@ -154,6 +164,9 @@ public sealed class UiaBroker : IUiaBroker
 
             while (queue.Count > 0 && elements.Count < _maxElements)
             {
+                deadline.ThrowIfCancellationRequested();
+                // A large accessibility tree need not block the planner or cost a worker restart.
+                if (timer.Elapsed.TotalMilliseconds >= budgetMs) break;
                 var (el, depth) = queue.Dequeue();
                 if (depth > _maxDepth) continue;
 
@@ -194,7 +207,16 @@ public sealed class UiaBroker : IUiaBroker
                         if (el.Patterns.Invoke.IsSupported) patterns.Add("Invoke");
                         if (el.Patterns.Toggle.IsSupported) patterns.Add("Toggle");
                         if (el.Patterns.SelectionItem.IsSupported) patterns.Add("SelectionItem");
-                        if (el.Patterns.Scroll.IsSupported) patterns.Add("Scroll");
+                        double? sy = null, sx = null;
+                        if (el.Patterns.Scroll.IsSupported)
+                        {
+                            patterns.Add("Scroll");
+                            try {
+                                var scroll=el.Patterns.Scroll.Pattern;
+                                if(scroll.VerticallyScrollable.ValueOrDefault) sy=scroll.VerticalScrollPercent.ValueOrDefault;
+                                if(scroll.HorizontallyScrollable.ValueOrDefault) sx=scroll.HorizontalScrollPercent.ValueOrDefault;
+                            } catch (Exception) { /* UIA providers can omit optional percent properties. */ }
+                        }
                         if (el.Patterns.ExpandCollapse.IsSupported) patterns.Add("ExpandCollapse");
                         if (el.Patterns.Value.IsSupported)
                         {
@@ -239,7 +261,7 @@ public sealed class UiaBroker : IUiaBroker
                                 IsPrivate: isPrivate,
                                 Value: isPrivate ? null : value,
                                 SupportedPatterns: patterns,
-                                Depth: depth));
+                                Depth: depth, ScrollY: sy, ScrollX: sx));
                         }
                     }
 
@@ -266,31 +288,34 @@ public sealed class UiaBroker : IUiaBroker
                 refreshedWin with { ActiveModalTitle = modalTitle },
                 elements,
                 hasModal,
-                modalTitle);
+                modalTitle) { Partial = queue.Count != 0 };
         }, cancellationToken);
     }
 
     public Task<bool> InvokeAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken)
     {
-        return RunOnMtaAsync(auto =>
+        return RunOnMtaAsync((auto, deadline) =>
         {
             var el = FindLiveElement(auto, window, target);
-            cancellationToken.ThrowIfCancellationRequested();
+            deadline.ThrowIfCancellationRequested();
             if (el is null) return false;
             if (el.Properties.IsPassword.ValueOrDefault) return false;
 
             if (el.Patterns.Invoke.IsSupported)
             {
+                deadline.ThrowIfCancellationRequested();
                 el.Patterns.Invoke.Pattern.Invoke();
                 return true;
             }
             if (el.Patterns.Toggle.IsSupported)
             {
+                deadline.ThrowIfCancellationRequested();
                 el.Patterns.Toggle.Pattern.Toggle();
                 return true;
             }
             if (el.Patterns.SelectionItem.IsSupported)
             {
+                deadline.ThrowIfCancellationRequested();
                 el.Patterns.SelectionItem.Pattern.Select();
                 return true;
             }
@@ -299,11 +324,11 @@ public sealed class UiaBroker : IUiaBroker
     }
 
     public Task<bool> HasEditableFocusAsync(WindowIdentity window, UiElementInfo target, CancellationToken ct)
-        => RunOnMtaAsync(auto =>
+        => RunOnMtaAsync((auto, deadline) =>
         {
             if (Win32Native.GetForegroundWindow() != window.Hwnd || Win32Native.IsSecureDesktopOrLocked()) return false;
             var el = FindLiveElement(auto, window, target);
-            ct.ThrowIfCancellationRequested();
+            deadline.ThrowIfCancellationRequested();
             return el is not null && el.Properties.HasKeyboardFocus.ValueOrDefault &&
                 el.Properties.ControlType.ValueOrDefault is ControlType.Edit or ControlType.Document &&
                 !el.Properties.IsPassword.ValueOrDefault && el.Properties.IsEnabled.ValueOrDefault &&
@@ -312,10 +337,10 @@ public sealed class UiaBroker : IUiaBroker
 
     public Task<bool> SetValueAsync(WindowIdentity window, UiElementInfo target, string value, CancellationToken cancellationToken)
     {
-        return RunOnMtaAsync(auto =>
+        return RunOnMtaAsync((auto, deadline) =>
         {
             var el = FindLiveElement(auto, window, target);
-            cancellationToken.ThrowIfCancellationRequested();
+            deadline.ThrowIfCancellationRequested();
             if (el is null) return false;
             if (el.Properties.IsPassword.ValueOrDefault) return false;
 
@@ -324,7 +349,7 @@ public sealed class UiaBroker : IUiaBroker
                 var vp = el.Patterns.Value.Pattern;
                 if (vp.IsReadOnly.ValueOrDefault) return false;
                 if (!el.Properties.HasKeyboardFocus.ValueOrDefault || Win32Native.GetForegroundWindow() != window.Hwnd) return false;
-                cancellationToken.ThrowIfCancellationRequested();
+                deadline.ThrowIfCancellationRequested();
                 vp.SetValue(value);
                 return true;
             }
@@ -334,11 +359,12 @@ public sealed class UiaBroker : IUiaBroker
 
     public Task<bool> ToggleAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken)
     {
-        return RunOnMtaAsync(auto =>
+        return RunOnMtaAsync((auto, deadline) =>
         {
             var el = FindLiveElement(auto, window, target);
-            cancellationToken.ThrowIfCancellationRequested();
+            deadline.ThrowIfCancellationRequested();
             if (el is null || !el.Patterns.Toggle.IsSupported) return false;
+            deadline.ThrowIfCancellationRequested();
             el.Patterns.Toggle.Pattern.Toggle();
             return true;
         }, cancellationToken);
@@ -346,11 +372,12 @@ public sealed class UiaBroker : IUiaBroker
 
     public Task<bool> SelectAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken)
     {
-        return RunOnMtaAsync(auto =>
+        return RunOnMtaAsync((auto, deadline) =>
         {
             var el = FindLiveElement(auto, window, target);
-            cancellationToken.ThrowIfCancellationRequested();
+            deadline.ThrowIfCancellationRequested();
             if (el is null || !el.Patterns.SelectionItem.IsSupported) return false;
+            deadline.ThrowIfCancellationRequested();
             el.Patterns.SelectionItem.Pattern.Select();
             return true;
         }, cancellationToken);
@@ -358,21 +385,30 @@ public sealed class UiaBroker : IUiaBroker
 
     public Task<bool> ScrollAsync(WindowIdentity window, UiElementInfo target, int verticalAmount, CancellationToken cancellationToken)
     {
-        return RunOnMtaAsync(auto =>
+        return RunOnMtaAsync((auto, deadline) =>
         {
             var el = FindLiveElement(auto, window, target);
-            cancellationToken.ThrowIfCancellationRequested();
+            deadline.ThrowIfCancellationRequested();
             if (el is null || !el.Patterns.Scroll.IsSupported) return false;
             var sp = el.Patterns.Scroll.Pattern;
             if (!sp.VerticallyScrollable.ValueOrDefault) return false;
-            sp.Scroll(ScrollAmount.NoAmount, verticalAmount >= 0 ? ScrollAmount.SmallIncrement : ScrollAmount.SmallDecrement);
+            int count = Math.Clamp(Math.Abs(verticalAmount), 1, 10);
+            for (int step = 0; step < count; step++)
+            {
+                deadline.ThrowIfCancellationRequested();
+                if (Win32Native.GetForegroundWindow()!=window.Hwnd) return step != 0;
+                var y = sp.VerticalScrollPercent.ValueOrDefault;
+                if ((verticalAmount > 0 && y >= 100) || (verticalAmount < 0 && y == 0)) return step != 0;
+                deadline.ThrowIfCancellationRequested();
+                sp.Scroll(ScrollAmount.NoAmount, verticalAmount >= 0 ? ScrollAmount.SmallIncrement : ScrollAmount.SmallDecrement);
+            }
             return true;
         }, cancellationToken);
     }
 
     public Task<string?> ReadElementValueOrNameAsync(WindowIdentity window, string automationIdOrName, CancellationToken cancellationToken)
     {
-        return RunOnMtaAsync<string?>(auto =>
+        return RunOnMtaAsync<string?>((auto, deadline) =>
         {
             var root = auto.FromHandle(window.Hwnd);
             if (root is null) return null;
@@ -460,10 +496,10 @@ public sealed class UiaBroker : IUiaBroker
 
     public Task<bool> SelectTextAsync(WindowIdentity window, UiElementInfo target, int startIndex, int length, CancellationToken cancellationToken)
     {
-        return RunOnMtaAsync(auto =>
+        return RunOnMtaAsync((auto, deadline) =>
         {
             var el = FindLiveElement(auto, window, target);
-            cancellationToken.ThrowIfCancellationRequested();
+            deadline.ThrowIfCancellationRequested();
             if (el is null || el.Properties.IsPassword.ValueOrDefault) return false;
             if (!el.Patterns.Text.IsSupported) return false;
             var range = el.Patterns.Text.Pattern.DocumentRange.Clone();
@@ -474,6 +510,7 @@ public sealed class UiaBroker : IUiaBroker
                 end.Move(TextUnit.Character, length);
                 range.MoveEndpointByRange(TextPatternRangeEndpoint.End, end, TextPatternRangeEndpoint.Start);
             }
+            deadline.ThrowIfCancellationRequested();
             range.Select();
             return true;
         }, cancellationToken);
@@ -481,7 +518,7 @@ public sealed class UiaBroker : IUiaBroker
 
     public Task<string?> ReadDocumentTextAsync(WindowIdentity window, UiElementInfo? target, CancellationToken cancellationToken)
     {
-        return RunOnMtaAsync<string?>(auto =>
+        return RunOnMtaAsync<string?>((auto, deadline) =>
         {
             var root = auto.FromHandle(window.Hwnd);
             if (root is null) return null;

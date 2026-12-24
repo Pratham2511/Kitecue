@@ -50,15 +50,20 @@ internal sealed class ContinuousVoiceSession
         using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = life.Token;
         var frames = Channel.CreateBounded<(float[] Pcm, TimeSpan Time)>(128);
-        var phrases = Channel.CreateBounded<float[]>(4);
-        var segmenter = new SpeechSegmenter(vad, preRollMs: 384, minSpeechMs: 96, trailingSilenceMs: 560, maxUtteranceMs: 24000)
-            { AdaptiveEndpoint = true };
+        var phrases = Channel.CreateBounded<(float[] Audio, long Revision, bool Preview)>(8);
+        var segmenter = new SpeechSegmenter(vad, preRollMs: 384, minSpeechMs: 96, trailingSilenceMs: Math.Clamp(settings.SpeechPauseMs,900,2200), maxUtteranceMs: 60000);
+        segmenter.QuietPreview += (pcm,revision) =>
+        {
+            // Optional. Never block a final transcript behind a queue of drafts.
+            if (phrases.Reader.Count == 0 && pcm.Length <= 16000 * 8)
+                phrases.Writer.TryWrite((pcm,revision,true));
+        };
         segmenter.VoiceOnsetDetected += _ => { Onset(); status("Hearing you"); };
         segmenter.NoiseDiscarded += () => { Settled(); status("Listening"); };
         segmenter.SegmentAborted += _ => throw new InvalidOperationException("Long request discarded. Restart and split it into shorter steps.");
         segmenter.UtteranceFinalized += (pcm, _, _) =>
         {
-            if (!phrases.Writer.TryWrite(pcm)) throw new InvalidOperationException("Speech queue full. Paused to avoid missing a command.");
+            if (!phrases.Writer.TryWrite((pcm,segmenter.VoiceRevision,false))) throw new InvalidOperationException("Speech queue full. Paused to avoid missing a command.");
             status("Transcribing");
         };
         long last = 0;
@@ -86,16 +91,27 @@ internal sealed class ContinuousVoiceSession
         }
         async Task Decode()
         {
-            await foreach (var pcm in phrases.Reader.ReadAllAsync(token))
+            SpeechTranscript? draft = null;
+            long revision = -1;
+            await foreach (var part in phrases.Reader.ReadAllAsync(token))
             {
                 token.ThrowIfCancellationRequested();
-                var result = await asr.TranscribeAsync(pcm, null, token).ConfigureAwait(false);
+                if (part.Preview)
+                {
+                    draft = await asr.TranscribeAsync(part.Audio, null, token).ConfigureAwait(false);
+                    revision = part.Revision;
+                    continue; // Draft text must never reach the planner or input controller.
+                }
+                var result = revision == part.Revision && draft is not null && !string.IsNullOrWhiteSpace(draft.NormalizedText)
+                    ? draft : await asr.TranscribeAsync(part.Audio, null, token).ConfigureAwait(false);
+                draft = null;
                 token.ThrowIfCancellationRequested();
                 if (!string.IsNullOrWhiteSpace(result.NormalizedText))
                     await deliver(result.RawText).ConfigureAwait(false);
                 else status("Try again");
                 Settled();
-                if (!token.IsCancellationRequested) status("Listening");
+                lock (_gate)
+                    if (_pending == 0 && !token.IsCancellationRequested) status("Listening");
             }
         }
         input.DeviceLost += Lost;

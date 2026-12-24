@@ -192,6 +192,11 @@ public sealed class SpeechSegmenter
     public event Action<float[], TimeSpan, TimeSpan>? UtteranceFinalized;
     public event Action<string>? SegmentAborted;
     public event Action? NoiseDiscarded;
+    // Speculation can overlap CPU decoding with the quiet tail. A revision changes on
+    // every voiced frame, so a resumed clause always invalidates the draft.
+    public event Action<float[],long>? QuietPreview;
+    public long VoiceRevision { get; private set; }
+    private bool _previewSent;
     public bool AdaptiveEndpoint { get; init; }
     public bool HasSpeech => _inSpeech;
 
@@ -201,6 +206,7 @@ public sealed class SpeechSegmenter
         _preRoll.Clear();
         _accumulator.Clear();
         _pendingRemainder.Clear();
+        _previewSent = false;
         _inSpeech = false;
         _voicedSamples = 0;
         _silenceSamples = 0;
@@ -221,6 +227,7 @@ public sealed class SpeechSegmenter
 
             float prob = _vad.ProcessFrame(frameBuf);
             bool isVoice = prob >= _speechThreshold;
+            if (isVoice) VoiceRevision++;
 
             if (!_inSpeech)
             {
@@ -260,6 +267,12 @@ public sealed class SpeechSegmenter
                 else
                 {
                     _silenceSamples += frameSize;
+                    if (QuietPreview != null && !_previewSent && _silenceSamples >= 9600 &&
+                        _voicedSamples >= _minSpeechSamples && _trailingSilenceSamples > _silenceSamples)
+                    {
+                        _previewSent = true;
+                        QuietPreview.Invoke(_accumulator.ToArray(), VoiceRevision);
+                    }
                     int endpoint = AdaptiveEndpoint ? (_voicedSamples < 6400 ? 6720 :
                         _voicedSamples > 32000 ? 10880 : _trailingSilenceSamples) : _trailingSilenceSamples;
                     if (_silenceSamples >= endpoint)
@@ -293,6 +306,7 @@ public sealed class SpeechSegmenter
         _vad.Reset();
         _preRoll.Clear();
         _accumulator.Clear();
+        _previewSent = false;
         _inSpeech = false;
         _voicedSamples = 0;
         _silenceSamples = 0;

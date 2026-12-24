@@ -31,7 +31,7 @@ public sealed record UiElementInfo(
     bool IsPrivate,
     string? Value,
     IReadOnlyList<string> SupportedPatterns,
-    int Depth);
+    int Depth, double? ScrollY = null, double? ScrollX = null);
 
 public sealed record UiObservation(
     long ObservationId,
@@ -43,6 +43,7 @@ public sealed record UiObservation(
     string? ModalTitle,
     CaptureGeometry? CaptureGeometry = null)
 {
+    public bool Partial { get; init; }
     public UiElementInfo? FindElement(string elementId)
         => Elements.FirstOrDefault(e => string.Equals(e.ElementId, elementId, StringComparison.Ordinal));
 }
@@ -168,6 +169,7 @@ public interface IInput
     Task<bool> DoubleClickAsync(PointD screenPx, CancellationToken cancellationToken) => ClickAsync(screenPx, cancellationToken);
     Task<bool> RightClickAsync(PointD screenPx, CancellationToken cancellationToken) => Task.FromResult(false);
     Task<bool> DragAndDropAsync(PointD fromPx, PointD toPx, CancellationToken cancellationToken) => Task.FromResult(false);
+    Task<bool> HorizontalScrollAsync(PointD screenPx, int wheelDelta, CancellationToken ct) => Task.FromResult(false);
     Task<bool> MouseScrollAsync(PointD screenPx, int wheelDelta, CancellationToken cancellationToken) => Task.FromResult(false);
 }
 
@@ -249,7 +251,8 @@ public sealed record ProviderStreamEvent(
     string? ErrorCode = null,
     string? ErrorMessage = null,
     string? EffectiveModel = null,
-    string? EffectiveRoute = null);
+    string? EffectiveRoute = null,
+    int? CachedTokens = null);
 
 public sealed record ProviderTurnRequest(
     string ModelId,

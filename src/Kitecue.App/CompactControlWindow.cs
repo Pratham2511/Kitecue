@@ -13,6 +13,7 @@ public partial class CompactControlWindow : Window
 {
     public event Action? MuteRequested, TalkRequested, StopRequested, PauseRequested, ResumeRequested, SettingsRequested;
     public event Action<string>? CommandSubmitted;
+    internal event Action? OpeningKeyboard;
     public event Action<AssistantMode?>? ModeOverrideChanged;
 
     private bool _live, _muted, _busy, _single;
@@ -31,9 +32,24 @@ public partial class CompactControlWindow : Window
         public static readonly OverlayGeometrySnapshot Empty = new(0, default, false, false);
     }
 
+    internal FloatingReply Replies {get;}
     public CompactControlWindow()
     {
         InitializeComponent();
+        Replies=new FloatingReply(this);
+        IsVisibleChanged+=(_,_)=>{if(!IsVisible) Replies.Dismiss();};
+        Closed+=(_,_)=> Replies.Close();
+        Increase.Click+=(_,_)=> Replies.TryCommand("bigger text");
+        Decrease.Click+=(_,_)=> Replies.TryCommand("smaller text");
+        Dismiss.Click+=(_,_)=> Replies.Dismiss();
+        var locations = new System.Windows.Controls.ContextMenu();
+        foreach(var place in new[]{"Top left","Top center","Top right","Middle left","Center","Middle right","Bottom left","Bottom center","Bottom right"})
+        {
+            var item = new System.Windows.Controls.MenuItem {Header=place};
+            item.Click+=(_,_)=> Replies.TryCommand("move your text to "+place);
+            locations.Items.Add(item);
+        }
+        Position.Click+=(_,_)=>{locations.PlacementTarget=Position;locations.IsOpen=true;};
         var area = SystemParameters.WorkArea;
         Width = Math.Min(Width, area.Width);
         Left = area.Left + (area.Width - Width) / 2;
@@ -50,8 +66,8 @@ public partial class CompactControlWindow : Window
         };
 
         Loaded += (_, _) => RefreshCachedGeometryOnUiThread();
-        LocationChanged += (_, _) => RefreshCachedGeometryOnUiThread();
-        SizeChanged += (_, _) => RefreshCachedGeometryOnUiThread();
+        LocationChanged += (_, _) => { RefreshCachedGeometryOnUiThread(); Replies.Reposition(); };
+        SizeChanged += (_, _) => { RefreshCachedGeometryOnUiThread(); Replies.Reposition(); };
         IsVisibleChanged += (_, _) => RefreshCachedGeometryOnUiThread();
         DpiChanged += (_, _) => RefreshCachedGeometryOnUiThread();
         Closed += (_, _) =>
@@ -195,6 +211,7 @@ public partial class CompactControlWindow : Window
     public void Expand(bool open = true)
     {
         Show();
+        if(open) OpeningKeyboard?.Invoke();
         Entry.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         ExpandButton.ToolTip = open ? "Close typing" : "Type a request";
         nint hwnd = new WindowInteropHelper(this).Handle;
@@ -314,10 +331,9 @@ public partial class CompactControlWindow : Window
         Reply.Text = reply;
         Heard.Text = heard;
         Heard.Visibility = string.IsNullOrEmpty(heard) ? Visibility.Collapsed : Visibility.Visible;
-        Response.Visibility = string.IsNullOrEmpty(reply) ? Visibility.Collapsed : Visibility.Visible;
-        ResponseScroll.ScrollToTop();
-        if (Response.IsVisible && SystemParameters.ClientAreaAnimation)
-            Response.BeginAnimation(OpacityProperty,new System.Windows.Media.Animation.DoubleAnimation(.55,1,TimeSpan.FromMilliseconds(120)));
+        Response.Visibility = Visibility.Collapsed;
+        Replies.Present(reply,heard,busy||hasPausedTask);
+
         if (!busy && !hasPausedTask && !string.IsNullOrEmpty(reply))
         {
             _collapse.Interval = TimeSpan.FromSeconds(Math.Clamp(5 + reply.Length / 15,7,60));
@@ -345,7 +361,7 @@ public partial class CompactControlWindow : Window
         _live = live;
         _muted = muted;
         _micState = status;
-        if (!_busy && !ResumeButton.IsVisible && (opening || !Response.IsVisible || Headline.Text is "Listening" or "Starting" or "Hearing you" or "Transcribing"))
+        if (!_busy && !ResumeButton.IsVisible && (opening || !Replies.IsVisible || Headline.Text is "Listening" or "Starting" or "Hearing you" or "Transcribing"))
             Headline.Text = live ? status : muted ? "Muted" : "Kitecue";
         if (opening && !_busy && !ResumeButton.IsVisible) { _collapse.Stop(); Response.Visibility = Visibility.Collapsed; }
         if (!live || opening)
@@ -375,12 +391,13 @@ public partial class CompactControlWindow : Window
     public void Caption(string text)
     {
         Heard.Text = text;
+        Replies.Present(text);
         Heard.Visibility = Visibility.Visible;
     }
     public void Progress(string detail)
     {
         Reply.Text = detail;
-        Response.Visibility = Visibility.Visible;
+        Replies.Present(detail,Heard.Text,true);
     }
 
     private static string ShortModel(string id)
