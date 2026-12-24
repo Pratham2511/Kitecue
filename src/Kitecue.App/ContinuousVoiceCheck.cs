@@ -33,7 +33,7 @@ public partial class App
         await using var replay=new ReplayAudioSource(new SystemClock());
         var watch=Stopwatch.StartNew();
         long finalAt=0;
-        var settings=new KitecueSettings { SelectedAsrModel="ggml-small-q5_1.bin" };
+        var settings=new KitecueSettings { SelectedAsrModel="ggml-small.en-q5_1.bin" };
         var loop=Task.Run(()=>pipeline.RunAsync(replay,settings,s=>{if(s=="Transcribing")Interlocked.Exchange(ref finalAt,watch.ElapsedMilliseconds);},_=>{},
             s=>{heard.Enqueue(s);return Task.CompletedTask;},ct));
         var rows=new List<object>();

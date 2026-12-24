@@ -288,7 +288,7 @@ public sealed partial class SettingsWindow : Window
         sp.Children.Add(SubHeader("Speech recognition"));
         var models = new WpfComboBox { Padding = new Thickness(9), Margin = new Thickness(0, 4, 0, 10) };
         var installed = WhisperModelCatalog.All.Where(m => File.Exists(Path.Combine(AppContext.BaseDirectory, "assets", "models", m.FileName))).ToList();
-        foreach (var m in installed) models.Items.Add(m == WhisperModelCatalog.BaseEnQ5 ? "Whisper Base · English · faster" : "Whisper Small · more accurate, slower");
+        foreach (var m in installed) models.Items.Add(m == WhisperModelCatalog.BaseEnQ5 ? "Whisper Base · English · faster" : "Whisper Small · English · more accurate, slower");
         models.SelectedIndex = installed.FindIndex(m => m.FileName == _settings.SelectedAsrModel);
         models.SelectionChanged += (_, _) => { if (models.SelectedIndex >= 0) _settings.SelectedAsrModel = installed[models.SelectedIndex].FileName; };
         sp.Children.Add(models);

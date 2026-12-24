@@ -26,16 +26,16 @@ public static class WhisperModelCatalog
         DownloadUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin",
         License: "MIT");
 
-    public static readonly WhisperModelCatalogEntry SmallQ5 = new(
-        Id: "whisper-small-q5_1",
-        FileName: "ggml-small-q5_1.bin",
-        DisplayName: "Whisper Small Multilingual (Q5_1, ~181 MB)",
-        ExpectedSizeBytes: 190_085_487,
-        ExpectedSha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
-        DownloadUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+    public static readonly WhisperModelCatalogEntry SmallEnQ5 = new(
+        Id: "whisper-small.en-q5_1",
+        FileName: "ggml-small.en-q5_1.bin",
+        DisplayName: "Whisper Small English (Q5_1, ~181 MB)",
+        ExpectedSizeBytes: 190_098_681,
+        ExpectedSha256: "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30",
+        DownloadUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
         License: "MIT");
 
-    public static IReadOnlyList<WhisperModelCatalogEntry> All => [BaseEnQ5, SmallQ5];
+    public static IReadOnlyList<WhisperModelCatalogEntry> All => [BaseEnQ5, SmallEnQ5];
 }
 
 public sealed class WhisperModelManager

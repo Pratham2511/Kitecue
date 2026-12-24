@@ -57,9 +57,9 @@ $baseSha = Download-Verified `
 $smallSha = $null
 if ($IncludeSmallWhisper) {
     $smallSha = Download-Verified `
-        -Url "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin" `
-        -OutPath (Join-Path $ModelsDir "ggml-small-q5_1.bin") `
-        -ExpectedSha256 "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+        -Url "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin" `
+        -OutPath (Join-Path $ModelsDir "ggml-small.en-q5_1.bin") `
+        -ExpectedSha256 "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"
 }
 
 $manifest = [ordered]@{
@@ -84,12 +84,12 @@ $manifest = [ordered]@{
             bundledInPackage = $false
         },
         [ordered]@{
-            id = "whisper-small-q5_1"
-            file = "ggml-small-q5_1.bin"
+            id = "whisper-small.en-q5_1"
+            file = "ggml-small.en-q5_1.bin"
             license = "MIT"
             source = "https://huggingface.co/ggerganov/whisper.cpp"
-            sizeBytes = 190085487
-            sha256 = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+            sizeBytes = 190098681
+            sha256 = "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30"
             bundledInPackage = $false
         }
     )

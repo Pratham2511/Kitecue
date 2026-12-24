@@ -153,6 +153,23 @@ public sealed class ContentCommandTests
         Assert.Equal(2, finalized);
     }
 
+    [Fact]
+    public void WhisperCatalogAndSettings_AreStrictlyEnglishOnly()
+    {
+        Assert.All(Kitecue.Audio.WhisperModelCatalog.All, m =>
+        {
+            Assert.Contains(".en-", m.FileName, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ggml-small-q5_1.bin", m.FileName, StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.Contains(Kitecue.Audio.WhisperModelCatalog.All, m => m.FileName == "ggml-base.en-q5_1.bin");
+        Assert.Contains(Kitecue.Audio.WhisperModelCatalog.All, m => m.FileName == "ggml-small.en-q5_1.bin");
+
+        var legacy = new KitecueSettings { SelectedAsrModel = "ggml-small-q5_1.bin", Language = "auto" };
+        Assert.True(SettingsStore.ApplyOneTimeUpgrades(legacy, hasBudgetVersionField: true));
+        Assert.Equal("ggml-small.en-q5_1.bin", legacy.SelectedAsrModel);
+        Assert.Equal("en", legacy.Language);
+    }
+
     private sealed class FakeConstantVad : IVad
     {
         public float Prob { get; set; }

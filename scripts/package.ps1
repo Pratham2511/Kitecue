@@ -73,7 +73,7 @@ Copy-Item -Force (Join-Path $RepoRoot "voice-cases.json") (Join-Path $OutDir "vo
 
 $manifest = Get-Content -LiteralPath (Join-Path $modelsOut "model-manifest.json") -Raw | ConvertFrom-Json
 foreach ($model in $manifest.models) {
-    if ($model.file -notin @("silero_vad.onnx", "ggml-base.en-q5_1.bin", "ggml-small-q5_1.bin")) { throw "Unexpected model" }
+    if ($model.file -notin @("silero_vad.onnx", "ggml-base.en-q5_1.bin", "ggml-small.en-q5_1.bin")) { throw "Unexpected model" }
     if ($model.file -ne "silero_vad.onnx") {
         Copy-Item -LiteralPath (Join-Path $RepoRoot ".build\models\$($model.file)") -Destination $modelsOut
     }

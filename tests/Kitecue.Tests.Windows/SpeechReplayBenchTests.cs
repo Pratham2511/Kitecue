@@ -37,12 +37,12 @@ public sealed class SpeechReplayBenchTests(ITestOutputHelper output)
         Assert.SkipWhen(!optedIn, $"Offline speech replay benchmark is opt-in. Set {OptInEnvVar}=1 to run.");
 
         string repoRoot = FindRepoRoot();
-        string modelsDir = Path.Combine(repoRoot, "artifacts", "Kitecue-0.6.0-win-x64", "assets", "models");
-        string sileroPath = Path.Combine(modelsDir, "silero_vad.onnx");
-        string whisperSmallPath = Path.Combine(modelsDir, "ggml-small-q5_1.bin");
+        string sileroPath = Path.Combine(repoRoot, "assets", "models", "silero_vad.onnx");
+        string whisperSmallPath = Path.Combine(repoRoot, ".build", "models", "ggml-small.en-q5_1.bin");
+        string modelsDir = Path.GetDirectoryName(whisperSmallPath)!;
 
         Assert.True(File.Exists(sileroPath), $"Bundled Silero VAD model not found at '{sileroPath}'.");
-        Assert.True(File.Exists(whisperSmallPath), $"Bundled Whisper small model not found at '{whisperSmallPath}'.");
+        Assert.True(File.Exists(whisperSmallPath), $"English-only Whisper small model not found at '{whisperSmallPath}'.");
 
         var voices = DiscoverInstalledEnglishVoices();
         Assert.NotEmpty(voices);

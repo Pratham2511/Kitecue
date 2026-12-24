@@ -76,6 +76,16 @@ public static class SettingsStore
     internal static bool ApplyOneTimeUpgrades(KitecueSettings s, bool hasBudgetVersionField = true)
     {
         bool changed = false;
+        if (!string.Equals(s.Language, "en", StringComparison.Ordinal))
+        {
+            s.Language = "en";
+            changed = true;
+        }
+        if (string.Equals(s.SelectedAsrModel, "ggml-small-q5_1.bin", StringComparison.OrdinalIgnoreCase))
+        {
+            s.SelectedAsrModel = "ggml-small.en-q5_1.bin";
+            changed = true;
+        }
         if (string.IsNullOrWhiteSpace(s.ModelReasoningEffort) ||
             s.ModelReasoningEffort.Equals("balanced", StringComparison.OrdinalIgnoreCase) ||
             s.ModelReasoningEffort.Equals("auto", StringComparison.OrdinalIgnoreCase))
