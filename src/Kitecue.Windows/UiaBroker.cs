@@ -323,16 +323,93 @@ public sealed class UiaBroker : IUiaBroker
         }, cancellationToken);
     }
 
+    public Task<bool> FocusElementAsync(WindowIdentity window, UiElementInfo target, CancellationToken ct)
+        => RunOnMtaAsync((auto, deadline) =>
+        {
+            if (Win32Native.GetForegroundWindow() != window.Hwnd || Win32Native.IsSecureDesktopOrLocked()) return false;
+            var el = FindLiveElement(auto, window, target);
+            deadline.ThrowIfCancellationRequested();
+            if (el is null || el.Properties.IsPassword.ValueOrDefault || !el.Properties.IsEnabled.ValueOrDefault)
+                return false;
+            try
+            {
+                el.Focus();
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }, ct);
+
+    private static bool IsEditableUiaElement(AutomationElement el)
+    {
+        var ct = el.Properties.ControlType.ValueOrDefault;
+        if (ct is ControlType.Edit or ControlType.Document) return true;
+        if (ct is ControlType.Group or ControlType.Custom)
+        {
+            if (el.Patterns.Text.IsSupported || el.Patterns.Value.IsSupported) return true;
+            if (el.Properties.IsKeyboardFocusable.ValueOrDefault) return true;
+        }
+        return false;
+    }
+
+    private static bool IsSameOrDescendant(UIA3Automation auto, AutomationElement container, AutomationElement focused)
+    {
+        try
+        {
+            if (focused.Equals(container)) return true;
+            var walker = auto.TreeWalkerFactory.GetControlViewWalker();
+            var cur = focused;
+            for (int depth = 0; depth < 8 && cur is not null; depth++)
+            {
+                cur = walker.GetParent(cur);
+                if (cur is not null && cur.Equals(container)) return true;
+            }
+            var cRect = container.Properties.BoundingRectangle.ValueOrDefault;
+            var fRect = focused.Properties.BoundingRectangle.ValueOrDefault;
+            if (!cRect.IsEmpty && !fRect.IsEmpty &&
+                fRect.Width > 0 && fRect.Height > 0 &&
+                cRect.Contains((int)(fRect.X + fRect.Width / 2.0), (int)(fRect.Y + fRect.Height / 2.0)))
+            {
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
     public Task<bool> HasEditableFocusAsync(WindowIdentity window, UiElementInfo target, CancellationToken ct)
         => RunOnMtaAsync((auto, deadline) =>
         {
             if (Win32Native.GetForegroundWindow() != window.Hwnd || Win32Native.IsSecureDesktopOrLocked()) return false;
             var el = FindLiveElement(auto, window, target);
             deadline.ThrowIfCancellationRequested();
-            return el is not null && el.Properties.HasKeyboardFocus.ValueOrDefault &&
-                el.Properties.ControlType.ValueOrDefault is ControlType.Edit or ControlType.Document &&
-                !el.Properties.IsPassword.ValueOrDefault && el.Properties.IsEnabled.ValueOrDefault &&
-                (!el.Patterns.Value.IsSupported || !el.Patterns.Value.Pattern.IsReadOnly.ValueOrDefault);
+            if (el is null || el.Properties.IsPassword.ValueOrDefault || !el.Properties.IsEnabled.ValueOrDefault)
+                return false;
+            if (!IsEditableUiaElement(el)) return false;
+            if (el.Patterns.Value.IsSupported && el.Patterns.Value.Pattern.IsReadOnly.ValueOrDefault)
+                return false;
+
+            if (el.Properties.HasKeyboardFocus.ValueOrDefault)
+                return true;
+
+            // In browser contenteditable composers (ChatGPT, WhatsApp Web, Slack, Gmail, etc.),
+            // keyboard focus often lands on an inner <p>/<span>/Text/Group descendant of the composer box.
+            try
+            {
+                var focused = auto.FocusedElement();
+                if (focused is not null &&
+                    !focused.Properties.IsPassword.ValueOrDefault &&
+                    focused.Properties.ProcessId.ValueOrDefault == window.ProcessId &&
+                    IsSameOrDescendant(auto, el, focused))
+                {
+                    return true;
+                }
+            }
+            catch { }
+
+            return false;
         }, ct);
 
     public Task<bool> SetValueAsync(WindowIdentity window, UiElementInfo target, string value, CancellationToken cancellationToken)
@@ -534,12 +611,45 @@ public sealed class UiaBroker : IUiaBroker
 
             if (el.Patterns.Text.IsSupported)
             {
-                try { return el.Patterns.Text.Pattern.DocumentRange.GetText(16384); } catch { }
+                try
+                {
+                    string txt = el.Patterns.Text.Pattern.DocumentRange.GetText(16384);
+                    if (!string.IsNullOrEmpty(txt)) return txt;
+                }
+                catch { }
             }
             if (el.Patterns.Value.IsSupported)
             {
-                try { return el.Patterns.Value.Pattern.Value.ValueOrDefault; } catch { }
+                try
+                {
+                    string? val = el.Patterns.Value.Pattern.Value.ValueOrDefault;
+                    if (!string.IsNullOrEmpty(val)) return val;
+                }
+                catch { }
             }
+            // Web contenteditable boxes often store typed text in child Text/Edit nodes rather than ValuePattern.
+            try
+            {
+                var cf = auto.ConditionFactory;
+                var textNodes = el.FindAllDescendants(cf.ByControlType(ControlType.Text));
+                if (textNodes.Length > 0)
+                {
+                    var sb = new System.Text.StringBuilder();
+                    foreach (var node in textNodes.Take(40))
+                    {
+                        if (node.Properties.IsPassword.ValueOrDefault) continue;
+                        string n = node.Properties.Name.ValueOrDefault ?? "";
+                        if (!string.IsNullOrEmpty(n))
+                        {
+                            if (sb.Length > 0) sb.Append('\n');
+                            sb.Append(n);
+                            if (sb.Length >= 16384) break;
+                        }
+                    }
+                    if (sb.Length > 0) return sb.ToString();
+                }
+            }
+            catch { }
             return el.Properties.Name.ValueOrDefault;
         }, cancellationToken);
     }
@@ -571,7 +681,34 @@ public sealed class UiaBroker : IUiaBroker
         var matches = candidates.Where(e =>
             e.Properties.ControlType.ValueOrDefault.ToString() == target.ControlType &&
             e.Properties.Name.ValueOrDefault == target.Name && !e.Properties.IsPassword.ValueOrDefault).Take(2).ToArray();
-        return matches.Length == 1 ? matches[0] : null;
+        if (matches.Length == 1) return matches[0];
+
+        // Dynamic web/contenteditable boxes can clear or change their placeholder Name on focus/typing.
+        // Fall back safely to unique AutomationId+ControlType or unique ControlType containing the original center.
+        if (target.ControlType is "Edit" or "Document" or "Group" or "Custom")
+        {
+            if (!string.IsNullOrWhiteSpace(target.AutomationId))
+            {
+                var byAuto = candidates.Where(e =>
+                    e.Properties.ControlType.ValueOrDefault.ToString() == target.ControlType &&
+                    !e.Properties.IsPassword.ValueOrDefault).Take(2).ToArray();
+                if (byAuto.Length == 1) return byAuto[0];
+            }
+
+            if (!target.BoundsPx.IsEmpty && Enum.TryParse<ControlType>(target.ControlType, out var parsedCt))
+            {
+                int cx = (int)Math.Round(target.BoundsPx.Center.X);
+                int cy = (int)Math.Round(target.BoundsPx.Center.Y);
+                var byBounds = root.FindAllDescendants(cf.ByControlType(parsedCt)).Where(e =>
+                {
+                    if (e.Properties.IsPassword.ValueOrDefault || !e.Properties.IsEnabled.ValueOrDefault) return false;
+                    var r = e.Properties.BoundingRectangle.ValueOrDefault;
+                    return !r.IsEmpty && r.Contains(cx, cy);
+                }).Take(2).ToArray();
+                if (byBounds.Length == 1) return byBounds[0];
+            }
+        }
+        return null;
     }
 
     private static WindowIdentity? BuildWindowIdentity(nint hwnd, bool isForeground)

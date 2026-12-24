@@ -107,7 +107,17 @@ internal sealed class ContinuousVoiceSession
                 draft = null;
                 token.ThrowIfCancellationRequested();
                 if (!string.IsNullOrWhiteSpace(result.NormalizedText))
-                    await deliver(result.RawText).ConfigureAwait(false);
+                {
+                    try
+                    {
+                        await deliver(result.RawText).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch
+                    {
+                        // A failed task or command dispatch must never terminate the voice session.
+                    }
+                }
                 else status("Try again");
                 Settled();
                 lock (_gate)

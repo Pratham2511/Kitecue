@@ -121,6 +121,7 @@ public interface IUiaBroker : IDisposable
     Task<IReadOnlyList<WindowIdentity>> ListTopLevelWindowsAsync(CancellationToken cancellationToken);
     Task<UiObservation?> ObserveWindowAsync(WindowIdentity window, long observationId, CancellationToken cancellationToken);
     Task<bool> InvokeAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken);
+    Task<bool> FocusElementAsync(WindowIdentity window, UiElementInfo target, CancellationToken ct) => Task.FromResult(false);
     Task<bool> HasEditableFocusAsync(WindowIdentity window, UiElementInfo target, CancellationToken ct) => Task.FromResult(false);
     Task<bool> SetValueAsync(WindowIdentity window, UiElementInfo target, string value, CancellationToken cancellationToken);
     Task<bool> ToggleAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken);

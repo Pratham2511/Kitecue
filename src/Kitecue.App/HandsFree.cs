@@ -216,7 +216,14 @@ public partial class App
                     _controlStrip?.Display("Ready","There is no paused action to continue.");
                     break;
                 }
-                await RunTurnAsync(next.Text, handsFree:next.Spoken);
+                try
+                {
+                    await RunTurnAsync(next.Text, handsFree: next.Spoken);
+                }
+                catch
+                {
+                    // A failed task must never abort the command pump or end the active voice session.
+                }
                 _currentRequest = null;
             }
         }

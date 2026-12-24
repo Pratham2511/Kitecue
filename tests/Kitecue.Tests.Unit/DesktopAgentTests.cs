@@ -624,6 +624,143 @@ public sealed class DesktopAgentTests
         Assert.Null(launchedUrl);
     }
 
+    [Fact]
+    public async Task WebContentEditableTyping_TriesOneAlternateFocusWay_NeverPressesEnter_AndNeverDoubleTypesWhenUnsure()
+    {
+        var clock = new FakeClock();
+        var browserWin = new WindowIdentity(77, 700, clock.UtcNow, "msedge", "Chat - Microsoft Edge", new RectD(0, 0, 1200, 800), true, false);
+
+        // Case 1: contenteditable Group composer where center click does NOT focus,
+        // so alternate way (FocusElementAsync + inset click) focuses it, TypeTextAsync runs ONCE (no Enter/Send!), and readback verifies!
+        using var uia1 = new ContentEditableStubUia(browserWin, focusOnInsetClick: true, readbackWorks: true);
+        var input1 = new TrackingInput(uia1);
+        var reducer1 = new SessionReducer(clock);
+        var policy1 = new AuthorityPolicy();
+        policy1.SetPermissionMode(SessionPermissionMode.SelectedApps, ["msedge"]);
+        var observer1 = new DesktopObservationService(uia1, null, new StubOverlay(), reducer1);
+        var orch1 = new DesktopAgentOrchestrator(
+            uia1, input1, new StubLauncher(browserWin), new StubOverlay(), observer1, policy1, reducer1,
+            new AgentConversationMemory(), new InterruptionController(),
+            () => [new MonitorInfo("M1", new RectD(0, 0, 1920, 1080), new RectD(0, 0, 1920, 1040), 96, 96, true)],
+            clock);
+        var caps = new ModelCapabilityProfile("stub", "m",
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.Unavailable,
+            CapabilityStatus.VerifiedForRole, "text+tools");
+
+        int t1 = 0;
+        var p1 = new ScriptedTurnProvider(_ =>
+        {
+            t1++;
+            return t1 == 1
+                ? [new ProviderStreamEvent("tool_call", ToolCallId: "w1", ToolName: "set_text", ToolArgumentsJson: """{"element_id":"e1","text":"hello team"}"""), new ProviderStreamEvent("done")]
+                : [new ProviderStreamEvent("tool_call", ToolCallId: "f1", ToolName: "finish_task", ToolArgumentsJson: """{"summary":"Typed hello team.","verified":true}"""), new ProviderStreamEvent("done")];
+        });
+        var res1 = await orch1.RunTaskAsync(p1, "m", caps, "Type hello team in the chat box",
+            externalCt: TestContext.Current.CancellationToken);
+
+        Assert.True(res1.Succeeded);
+        Assert.True(res1.Verified);
+        Assert.Equal(1, uia1.FocusElementCalls); // alternate focus way was used!
+        Assert.Equal(["hello team"], input1.TypedTexts); // typed ONCE
+        Assert.DoesNotContain(input1.HotkeysSent, hk => hk.Contains((ushort)0x0D)); // NEVER pressed Enter!
+
+        // Case 2: Readback unavailable after typing -> NEVER types twice, reports do_not_retype=true
+        using var uia2 = new ContentEditableStubUia(browserWin, focusOnInsetClick: true, readbackWorks: false);
+        var input2 = new TrackingInput(uia2);
+        var reducer2 = new SessionReducer(clock);
+        var observer2 = new DesktopObservationService(uia2, null, new StubOverlay(), reducer2);
+        var orch2 = new DesktopAgentOrchestrator(
+            uia2, input2, new StubLauncher(browserWin), new StubOverlay(), observer2, policy1, reducer2,
+            new AgentConversationMemory(), new InterruptionController(),
+            () => [new MonitorInfo("M1", new RectD(0, 0, 1920, 1080), new RectD(0, 0, 1920, 1040), 96, 96, true)],
+            clock);
+        string? secondTurnToolResult = null;
+        int t2 = 0;
+        var p2 = new ScriptedTurnProvider(req =>
+        {
+            t2++;
+            if (t2 == 1)
+                return [new ProviderStreamEvent("tool_call", ToolCallId: "w2", ToolName: "set_text", ToolArgumentsJson: """{"element_id":"e1","text":"hello once"}"""), new ProviderStreamEvent("done")];
+            secondTurnToolResult = req.Messages.Last(m => m.Role == "tool").Text;
+            return [new ProviderStreamEvent("text", TextDelta: "Typed once; readback unavailable."), new ProviderStreamEvent("done")];
+        });
+        await orch2.RunTaskAsync(p2, "m", caps, "Type hello once",
+            externalCt: TestContext.Current.CancellationToken);
+
+        Assert.Equal(["hello once"], input2.TypedTexts); // typed ONCE, never twice!
+        Assert.NotNull(secondTurnToolResult);
+        Assert.Contains("\"do_not_retype\":true", secondTurnToolResult!);
+
+        // Case 3: Both focus ways fail -> ZERO typing performed, explains why!
+        using var uia3 = new ContentEditableStubUia(browserWin, focusOnInsetClick: false, readbackWorks: true);
+        var input3 = new TrackingInput(uia3);
+        var reducer3 = new SessionReducer(clock);
+        var observer3 = new DesktopObservationService(uia3, null, new StubOverlay(), reducer3);
+        var orch3 = new DesktopAgentOrchestrator(
+            uia3, input3, new StubLauncher(browserWin), new StubOverlay(), observer3, policy1, reducer3,
+            new AgentConversationMemory(), new InterruptionController(),
+            () => [new MonitorInfo("M1", new RectD(0, 0, 1920, 1080), new RectD(0, 0, 1920, 1040), 96, 96, true)],
+            clock);
+        string? failToolResult = null;
+        int t3 = 0;
+        var p3 = new ScriptedTurnProvider(req =>
+        {
+            t3++;
+            if (t3 == 1)
+                return [new ProviderStreamEvent("tool_call", ToolCallId: "w3", ToolName: "set_text", ToolArgumentsJson: """{"element_id":"e1","text":"never typed"}"""), new ProviderStreamEvent("done")];
+            failToolResult = req.Messages.Last(m => m.Role == "tool").Text;
+            return [new ProviderStreamEvent("text", TextDelta: "Could not focus."), new ProviderStreamEvent("done")];
+        });
+        await orch3.RunTaskAsync(p3, "m", caps, "Type never typed",
+            externalCt: TestContext.Current.CancellationToken);
+
+        Assert.Empty(input3.TypedTexts);
+        Assert.Equal(1, uia3.FocusElementCalls);
+        Assert.NotNull(failToolResult);
+        Assert.Contains("Could not confirm keyboard focus", failToolResult!);
+    }
+
+    private sealed class ContentEditableStubUia(WindowIdentity win, bool focusOnInsetClick, bool readbackWorks) : IUiaBroker
+    {
+        public bool IsFocused { get; set; }
+        public int FocusElementCalls { get; private set; }
+        public string Buffer { get; set; } = "";
+        public Task<WindowIdentity?> GetForegroundWindowAsync(CancellationToken ct) => Task.FromResult<WindowIdentity?>(win);
+        public Task<IReadOnlyList<WindowIdentity>> ListTopLevelWindowsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<WindowIdentity>>([win]);
+        public Task<UiObservation?> ObserveWindowAsync(WindowIdentity w, long id, CancellationToken ct) =>
+            Task.FromResult<UiObservation?>(new UiObservation(id, DateTimeOffset.UtcNow, TimeSpan.Zero, w,
+                [new UiElementInfo("e1", "Group", IsFocused ? "" : "Message chat", "prompt-textarea", new RectD(100, 650, 800, 60), true, false, false, false, Buffer, ["Text"], 1)], false, null));
+        public Task<bool> InvokeAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(false);
+        public Task<bool> FocusElementAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) { FocusElementCalls++; return Task.FromResult(true); }
+        public Task<bool> HasEditableFocusAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(IsFocused);
+        public Task<bool> SetValueAsync(WindowIdentity w, UiElementInfo t, string v, CancellationToken ct) => Task.FromResult(false);
+        public Task<bool> ToggleAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(false);
+        public Task<bool> SelectAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(false);
+        public Task<bool> ScrollAsync(WindowIdentity w, UiElementInfo t, int v, CancellationToken ct) => Task.FromResult(false);
+        public Task<string?> ReadElementValueOrNameAsync(WindowIdentity w, string a, CancellationToken ct) => Task.FromResult<string?>(readbackWorks ? Buffer : null);
+        public Task<string?> ReadDocumentTextAsync(WindowIdentity w, UiElementInfo? t, CancellationToken ct) => Task.FromResult<string?>(readbackWorks ? Buffer : null);
+        public Task<bool> FocusWindowAsync(WindowIdentity w, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> HitTestPointBelongsToWindowAsync(PointD p, WindowIdentity w, CancellationToken ct) => Task.FromResult(true);
+        public void OnClickAt(PointD p)
+        {
+            // Center click (x=500) fails to focus; inset click (x < 200) succeeds if focusOnInsetClick is true!
+            if (focusOnInsetClick && p.X < 200) IsFocused = true;
+        }
+        public void Dispose() { }
+    }
+
+    private sealed class TrackingInput(ContentEditableStubUia uia) : IInput
+    {
+        public List<string> TypedTexts { get; } = [];
+        public List<ushort[]> HotkeysSent { get; } = [];
+        public Task<bool> ClickAsync(PointD p, CancellationToken ct) { uia.OnClickAt(p); return Task.FromResult(true); }
+        public Task<bool> TypeTextAsync(string t, CancellationToken ct) { TypedTexts.Add(t); uia.Buffer += t; return Task.FromResult(true); }
+        public Task<bool> SendHotkeyAsync(IReadOnlyList<ushort> k, CancellationToken ct) { HotkeysSent.Add(k.ToArray()); return Task.FromResult(true); }
+        public void ReleaseAllOwnedInput() { }
+    }
+
     private sealed class SwitchableWindowUia(WindowIdentity initial) : IUiaBroker
     {
         public WindowIdentity Foreground { get; set; } = initial;
