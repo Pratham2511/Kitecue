@@ -446,7 +446,14 @@ public sealed class EffectExecutor : IAsyncDisposable
                         return new EffectResult(false, false, true, false, false, "Fallback typing aborted: hit-test failed.");
                     if (await _input.ClickAsync(pt, ct).ConfigureAwait(false))
                     {
-                        written = await _input.TypeTextAsync(req.Action.TextArgument, ct).ConfigureAwait(false);
+                        await _uia.FocusElementAsync(req.BoundWindow, target, ct).ConfigureAwait(false);
+                        // Retry UIA SetValue once focus has moved into the target so ActionOp.SetValue
+                        // replaces existing field text instead of appending to prior content.
+                        written = await _uia.SetValueAsync(req.BoundWindow, target, req.Action.TextArgument, ct).ConfigureAwait(false);
+                        if (!written)
+                        {
+                            written = await _input.TypeTextAsync(req.Action.TextArgument, ct).ConfigureAwait(false);
+                        }
                     }
                 }
 
