@@ -45,9 +45,36 @@ public partial class App
             uia, input, launcher, overlay, _agentObserver, policy, reducer,
             _agentMemory, _interruption, MonitorHelpers.GetMonitors, clock);
 
+        _agent.DisplayChart=(spec,token)=>Dispatcher.InvokeAsync(()=>{
+            token.ThrowIfCancellationRequested();
+            PresentChart(spec);
+        },System.Windows.Threading.DispatcherPriority.Normal,token).Task;
+        _agent.PlaceNote=(json,token)=>Dispatcher.InvokeAsync(()=>{
+            token.ThrowIfCancellationRequested();
+            if(_controlStrip==null)throw new InvalidOperationException("The reply bar is unavailable.");
+            using var data=System.Text.Json.JsonDocument.Parse(json);
+            var note=data.RootElement;
+            _pinnedNote??=new FloatingReply(_controlStrip);
+            if(note.TryGetProperty("clear",out var clear)&&clear.ValueKind==System.Text.Json.JsonValueKind.True)_pinnedNote.Dismiss();
+            else _pinnedNote.Pin(note.GetProperty("text").GetString()!,
+                note.TryGetProperty("x",out var x)?x.GetDouble():.88,
+                note.TryGetProperty("y",out var y)?y.GetDouble():.25,
+                note.TryGetProperty("size",out var size)?size.GetInt32():24);
+        },System.Windows.Threading.DispatcherPriority.Normal,token).Task;
         _agent.WaitForSpeechAsync = ct => _voice?.WaitForSpeechAsync(ct) ?? Task.CompletedTask;
         _agent.CustomAppLauncher = (app, folder, newDoc, ct) =>
             launcher.LaunchSafeWithTargetAsync(app, folder, newDoc, uia, ct);
+        _agent.OpenBrowserUrl = (url, ct) =>
+            launcher.OpenUrlInDefaultBrowserAsync(url, uia, ct);
+        _agent.GetDefaultBrowserProcessName = AppDiscoveryLauncher.GetDefaultBrowserProcessName;
+        _agent.TrimVideo = async (inputPath, start, end, timeoutMs, ct) =>
+        {
+            var inst = Kitecue.Kdenlive.KdenliveLocator.Discover(SettingsStore.Load().KdenliveInstallOverride, probeVersion: false);
+            if (inst is null)
+                return new TrimVideoResult(false, false, false, "Kdenlive / FFmpeg installation was not found.");
+            var res = await Kitecue.Media.VideoTrimmer.TrimAsync(inst.FfmpegExe, inst.FfprobeExe, inputPath, start, end, timeoutMs, ct).ConfigureAwait(false);
+            return new TrimVideoResult(res.Succeeded, res.Verified, res.NeedsClarification, res.Message, res.OutputPath, res.ExpectedDurationSec, res.ActualDurationSec);
+        };
 
         _agentObserver.ScreenSharingChanged += (sharing, detail) =>
             Dispatcher.BeginInvoke(() => { if (!sharing || _turn?.IsCancellationRequested == false) _controlStrip?.SetScreenSharing(sharing, detail); });
@@ -101,6 +128,7 @@ public partial class App
         _awaitingClarification = false;
         _input?.ReleaseAllOwnedInput();
         _controlStrip?.ResolveConfirmation(false);
+        _pinnedNote?.Dismiss();
         _overlayManager?.ClearAnnotations();
         _controlStrip?.SetAgentState(DesktopAgentState.Paused, hasPausedTask: true);
         _controlStrip?.Display("Paused", $"{reason} Click Resume or say “Continue” when ready.", hasPausedTask: true);
@@ -121,6 +149,7 @@ public partial class App
         _agent?.Interruption.Stop(reason, _input, _tts);
         _agent?.ClearPausedTask();
         _controller?.TriggerEmergencyStop(reason, disarmMic: true);
+        _pinnedNote?.Dismiss();
         _overlayManager?.ClearAnnotations();
         _controlStrip?.ResolveConfirmation(false);
         _controlStrip?.SetScreenSharing(false, "");
@@ -222,6 +251,7 @@ public partial class App
                 text = result.Text;
             }
 
+            if (view.Replies.TryCommand(text)) { view.SetAgentState(DesktopAgentState.Ready); view.Headline.Text = "Ready"; return; }
             caption = (typed == null || handsFree ? "Heard: " : "You: ") + text;
             view.SetAgentState(DesktopAgentState.Thinking);
             view.Display("Thinking…", "Understanding your request…", caption, busy: true);
@@ -315,6 +345,7 @@ public partial class App
 
         if (intent.Kind == IntentKind.ClearAnnotations)
         {
+            _pinnedNote?.Dismiss();
             _overlayManager?.ClearAnnotations();
             return ("Cleared overlay highlights.", DesktopAgentState.Done);
         }
@@ -362,6 +393,13 @@ public partial class App
                 return ($"I couldn't find or open '{intent.AppName}'.", DesktopAgentState.Error);
         }
 
+        if(_agent!=null && _controlStrip?.ManualModeOverride is null or AssistantMode.Do &&
+           DesktopAgentOrchestrator.ParseScroll(text) is { } scroll)
+        {
+            var result=await _agent.ScrollForegroundAsync(scroll.direction,scroll.amount,ct);
+            return (result.Message,result.Verified?DesktopAgentState.Done:DesktopAgentState.Ready);
+        }
+
         // 2. Everything else goes to the AI Desktop Agent when an AI model is configured (no "Ask" prefix required!)
         if (!settings.LocalOnlyMode || TestProviderOverride is not null)
         {
@@ -396,6 +434,7 @@ public partial class App
         ModelCapabilityProfile profile;
         string modelId;
 
+        string? requestedEffort = null;
         if (TestProviderOverride is not null)
         {
             provider = TestProviderOverride;
@@ -425,18 +464,51 @@ public partial class App
             modelId = sel.ModelId;
             profile = adapter.Resolver.GetCachedProfile(sel.ProviderId, accountHash, region, modelId, endpoint);
 
-            if (provider is ChatGptPlan plan) plan.ReasoningEffort = settings.ModelReasoningEffort;
-
+            if (provider is ChatGptPlan plan)
+            {
+                requestedEffort = plan.ResolveEffectiveEffort(modelId, settings.ModelReasoningEffort);
+                _agent.OnEffortRejected = (m, eff) =>
+                {
+                    if (string.Equals(eff, "none", StringComparison.OrdinalIgnoreCase))
+                        plan.RememberEffortNoneSupport(m, false);
+                };
+            }
+            else
+            {
+                _agent.OnEffortRejected = null;
+            }
         }
 
         var budget = new DesktopAgentBudget(
-            MaxActionsPerTask: Math.Clamp(settings.MaxActionsPerTask, 1, 50),
-            MaxProviderRequests: Math.Clamp(settings.MaxProviderRequestsPerTask, 2, 60),
-            MaxTaskDurationSeconds: Math.Clamp(settings.MaxTaskDurationSeconds, 15, 300));
+            MaxActionsPerTask: Math.Clamp(settings.MaxActionsPerTask, 1, 100),
+            MaxProviderRequests: Math.Clamp(settings.MaxProviderRequestsPerTask, 2, 100),
+            MaxTaskDurationSeconds: Math.Clamp(settings.MaxTaskDurationSeconds, 15, 600));
 
         DesktopAgentResult result = resumePaused
-            ? await _agent.ResumePausedTaskAsync(provider, modelId, profile, budget, userRequest.StartsWith("Continue from ", StringComparison.OrdinalIgnoreCase) ? userRequest[14..] : null, ct)
-            : await _agent.RunTaskAsync(provider, modelId, profile, userRequest, _controlStrip?.ManualModeOverride, budget, ct);
+            ? await _agent.ResumePausedTaskAsync(provider, modelId, profile, budget, userRequest.StartsWith("Continue from ", StringComparison.OrdinalIgnoreCase) ? userRequest[14..] : null, ct, requestedEffort)
+            : await _agent.RunTaskAsync(provider, modelId, profile, userRequest, _controlStrip?.ManualModeOverride, budget, ct, requestedEffort);
+
+        if (TestProviderOverride is null)
+        {
+            string effortLabel = result.Metrics.EffectiveEffort
+                ?? requestedEffort
+                ?? (provider is ChatGptPlan ? (string.IsNullOrWhiteSpace(settings.ModelReasoningEffort) ? "Auto" : settings.ModelReasoningEffort) : "default");
+            TaskMetricsLogger.Append(
+                System.IO.Path.Combine(SettingsStore.DataDirectory, "task-metrics.jsonl"),
+                new TaskMetricsEntry(
+                    TimestampUtc: DateTimeOffset.UtcNow,
+                    Provider: provider.ProviderId,
+                    Model: modelId,
+                    Effort: effortLabel,
+                    Requests: result.Metrics.ProviderRequests,
+                    InputTokens: result.Metrics.PromptTokens,
+                    CachedTokens: result.Metrics.CachedTokens,
+                    OutputTokens: result.Metrics.CompletionTokens,
+                    ModelMs: Math.Round(result.Metrics.ModelMs, 1),
+                    TotalMs: Math.Round(result.Metrics.TotalMs, 1),
+                    Actions: result.Metrics.ToolCallsExecuted,
+                    Outcome: result.FinalState.ToString()));
+        }
 
         return (result.Reply, result.FinalState);
     }

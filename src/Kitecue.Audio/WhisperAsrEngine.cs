@@ -26,16 +26,16 @@ public static class WhisperModelCatalog
         DownloadUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin",
         License: "MIT");
 
-    public static readonly WhisperModelCatalogEntry SmallQ5 = new(
-        Id: "whisper-small-q5_1",
-        FileName: "ggml-small-q5_1.bin",
-        DisplayName: "Whisper Small Multilingual (Q5_1, ~181 MB)",
-        ExpectedSizeBytes: 190_085_487,
-        ExpectedSha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
-        DownloadUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+    public static readonly WhisperModelCatalogEntry SmallEnQ5 = new(
+        Id: "whisper-small.en-q5_1",
+        FileName: "ggml-small.en-q5_1.bin",
+        DisplayName: "Whisper Small English (Q5_1, ~181 MB)",
+        ExpectedSizeBytes: 190_098_681,
+        ExpectedSha256: "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30",
+        DownloadUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
         License: "MIT");
 
-    public static IReadOnlyList<WhisperModelCatalogEntry> All => [BaseEnQ5, SmallQ5];
+    public static IReadOnlyList<WhisperModelCatalogEntry> All => [BaseEnQ5, SmallEnQ5];
 }
 
 public sealed class WhisperModelManager
@@ -179,11 +179,10 @@ public sealed class WhisperAsrEngine : IAsr
             var builder = _factory.CreateBuilder()
                 .WithLanguage(_language)
                 .WithThreads(Math.Max(2, Math.Min(6, Environment.ProcessorCount / 2)))
-                .WithNoContext()
-                .WithSingleSegment();
+                .WithNoContext();
 
             // Whisper encoder positions are 20 ms each. Keep padding around short commands.
-            if (ShortCommands && samples16kMono.Length < 16000 * 20)
+            if (ShortCommands && samples16kMono.Length < 16000 * 18)
                 builder = builder.WithAudioContextSize(Math.Clamp((samples16kMono.Length / 320 + 160 + 63) / 64 * 64, 384, 1500));
 
             if (vocabularyBias is { Count: > 0 })
@@ -213,9 +212,10 @@ public sealed class WhisperAsrEngine : IAsr
             }
 
             string raw = sb.ToString().Trim();
-            string normalized = LocalIntentParser.Normalize(raw);
             double conf = segCount > 0 ? probSum / segCount : 0.0;
-            return new SpeechTranscript(raw, normalized, true, conf, startMono, _clock.MonotonicNow, EngineId);
+            string filtered = SpeechTranscriptFilter.CleanAndFilter(raw, conf) ?? string.Empty;
+            string normalized = LocalIntentParser.Normalize(filtered);
+            return new SpeechTranscript(filtered, normalized, true, conf, startMono, _clock.MonotonicNow, EngineId);
         }
         finally
         {

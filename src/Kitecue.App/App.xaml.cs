@@ -56,7 +56,13 @@ public partial class App : System.Windows.Application
 
                 exitCode = mode switch
                 {
+                    "drag" => await CheckDragAsync(outDir),
+                    "charts" => await CheckChartsAsync(outDir),
+                    "timeline" => await CheckTimelineAsync(outDir),
+                    "scratch" => await CheckScratchAsync(outDir),
+                    "content" => await CheckContentAsync(outDir),
                     "session" => await CheckSessionAsync(outDir),
+                    "pauses" => await CheckPausesAsync(outDir),
                     "hands-free" => await CheckContinuousVoiceAsync(outDir),
                     "overlay" => await CheckOverlayAsync(outDir),
                     "agent-e2e" => await DesktopAgentE2eRunner.RunAsync(this, outDir),
@@ -88,7 +94,7 @@ public partial class App : System.Windows.Application
             {
                 if (others.Any(proc => proc.Id != Environment.ProcessId &&
                     !string.Equals(proc.MainModule?.FileName, Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)))
-                    System.Windows.MessageBox.Show("A different Kitecue version is open. Save your settings, then right-click its tray icon and choose Quit Kitecue. Open Kitecue 0.5.1 again for AI desktop control.", "Kitecue 0.5.1");
+                    System.Windows.MessageBox.Show("A different Kitecue version is open. Save your settings, then right-click its tray icon and choose Quit Kitecue. Open Kitecue 0.6.1 again for AI desktop control.", "Kitecue 0.6.1");
                 else _instanceGuard.SignalPrimaryToActivate();
             }
             catch { _instanceGuard.SignalPrimaryToActivate(); }
@@ -124,7 +130,30 @@ public partial class App : System.Windows.Application
         _controller = new AssistantController(reducer, policy, executor, _uia, capture, launcher, _overlayManager, clock, _tts);
         InitializeDesktopAgent(_uia, capture, _input, launcher, _overlayManager, policy, reducer, clock);
 
-        _controlStrip.CommandSubmitted += cmd => Route(cmd,false);
+        ConnectTimeline(_controlStrip);
+        _controlStrip.ChartButton.Click+=(_,_)=>{
+            _controlStrip.Options.Visibility=Visibility.Collapsed;
+            PresentChart(_agent?.CurrentChart??ChartSpec.Example("donut"));
+        };
+        WindowIdentity? keyboardTarget=null;
+        _controlStrip.OpeningKeyboard+=async ()=> {
+            keyboardTarget=await _uia.GetForegroundWindowAsync(CancellationToken.None);
+            if(keyboardTarget?.ProcessId==Environment.ProcessId)keyboardTarget=null;
+        };
+        _controlStrip.CommandSubmitted += async cmd => {
+            var previous=keyboardTarget;
+            keyboardTarget=null;
+            if(previous!=null && (await _uia.GetForegroundWindowAsync(CancellationToken.None))?.ProcessId==Environment.ProcessId)
+            {
+                if(!await _uia.FocusWindowAsync(previous,CancellationToken.None))
+                {
+                    _controlStrip.Display("Check target","Switch back to the app and try again.");
+                    return;
+                }
+                _agentMemory?.RecordActiveWindow(previous);
+            }
+            Route(cmd,false);
+        };
         _controlStrip.TalkRequested += () => StartVoice(false);
         _controlStrip.MuteRequested += MuteVoice;
         _controlStrip.PauseRequested += () => PauseTurn("Paused by user.");

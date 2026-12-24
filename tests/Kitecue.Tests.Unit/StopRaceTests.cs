@@ -9,7 +9,11 @@ internal sealed class FakeUiaBroker : IUiaBroker
     public UiObservation NextObservation { get; set; }
     public int InvokeCalls;
     public int SetValueCalls;
+    public int FocusElementCalls;
     public int DelayBeforeObserveMs;
+    public bool RequireFocusForSetValue;
+    public bool ElementFocused;
+    public string FieldText = "1";
 
     public FakeUiaBroker(WindowIdentity win, UiObservation obs)
     {
@@ -35,16 +39,26 @@ internal sealed class FakeUiaBroker : IUiaBroker
         return Task.FromResult(true);
     }
 
+    public Task<bool> FocusElementAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref FocusElementCalls);
+        ElementFocused = true;
+        return Task.FromResult(true);
+    }
+
     public Task<bool> SetValueAsync(WindowIdentity window, UiElementInfo target, string value, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref SetValueCalls);
+        if (RequireFocusForSetValue && !ElementFocused)
+            return Task.FromResult(false);
+        FieldText = value;
         return Task.FromResult(true);
     }
 
     public Task<bool> ToggleAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken) => Task.FromResult(true);
     public Task<bool> SelectAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken) => Task.FromResult(true);
     public Task<bool> ScrollAsync(WindowIdentity window, UiElementInfo target, int verticalAmount, CancellationToken cancellationToken) => Task.FromResult(true);
-    public Task<string?> ReadElementValueOrNameAsync(WindowIdentity window, string automationIdOrName, CancellationToken cancellationToken) => Task.FromResult<string?>("1");
+    public Task<string?> ReadElementValueOrNameAsync(WindowIdentity window, string automationIdOrName, CancellationToken cancellationToken) => Task.FromResult<string?>(FieldText);
     public Task<bool> FocusWindowAsync(WindowIdentity window, CancellationToken cancellationToken) => Task.FromResult(true);
     public Task<bool> HitTestPointBelongsToWindowAsync(PointD screenPx, WindowIdentity window, CancellationToken cancellationToken) => Task.FromResult(true);
     public void Dispose() { }
@@ -197,5 +211,46 @@ public sealed class StopRaceTests
         var dec = policy.Evaluate(act, win, null, reducer.GetSnapshot());
         Assert.False(dec.Allowed);
         Assert.True(dec.RequiresFreshConfirmation);
+    }
+
+    [Fact]
+    public async Task SetValue_WhenTargetNotFocusedInitially_FocusesAndRetriesSetValueWithoutAppending()
+    {
+        var clock = new FakeClock();
+        var monitor = new MonitorInfo("SIM-1", new RectD(0, 0, 1920, 1080), new RectD(0, 0, 1920, 1040), 96, 96, true);
+        var win = new WindowIdentity(42, 1000, clock.UtcNow, "Practice", "Kitecue Practice", new RectD(50, 50, 800, 600), true, false);
+        var edit = new UiElementInfo("e2", "Edit", "Practice input", "TxtPracticeInput", new RectD(100, 200, 260, 32), true, false, false, false, "hello", ["Value"], 1);
+        var obs = new UiObservation(1, clock.UtcNow, clock.MonotonicNow, win, [edit], false, null);
+
+        var reducer = new SessionReducer(clock);
+        var policy = new AuthorityPolicy();
+        policy.AllowRoutineForSessionApps(win.ProcessName);
+
+        var uia = new FakeUiaBroker(win, obs)
+        {
+            RequireFocusForSetValue = true,
+            ElementFocused = false,
+            FieldText = "hello"
+        };
+        var input = new FakeInputController();
+        var tts = new FakeTts();
+        var overlay = new FakeOverlay();
+        reducer.BindWindow(win);
+        await using var executor = new EffectExecutor(reducer, policy, uia, input, overlay, clock, () => [monitor], tts);
+
+        var snap = reducer.GetSnapshot();
+        var act = new ActionRecord(snap.ActiveTaskId, snap.TaskRevision, 1, "a-set",
+            ActionOp.SetValue, win.ProcessName, edit.ElementId, "Hello", null,
+            new ActionPreconditions(), new ActionExpectation("value", "TxtPracticeInput", "Hello"));
+
+        var res = await executor.EnqueueAsync(new EffectRequest(snap.Generation, snap.TaskRevision, act, win, edit));
+
+        Assert.True(res.Executed);
+        Assert.True(res.Verified);
+        Assert.Equal("Hello", uia.FieldText);
+        Assert.Equal(2, uia.SetValueCalls);
+        Assert.Equal(1, uia.FocusElementCalls);
+        Assert.Equal(1, input.ClickCalls);
+        Assert.Equal(0, input.TypeCalls);
     }
 }

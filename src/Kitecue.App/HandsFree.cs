@@ -152,6 +152,12 @@ public partial class App
         if (_quitting || _settingsWindow != null) return;
         var normalized = LocalIntentParser.Normalize(text);
         if (normalized.Length == 0) return;
+        if (ReplyStyle.Clean(text) is "clear note" or "remove the note" or "dismiss note")
+        { _pinnedNote?.Dismiss(); return; }
+        if (_controlStrip?.Replies.TryCommand(text) == true) return;
+        text = System.Text.RegularExpressions.Regex.Replace(text,@"^(?:hey )?(?:kitecue|kite cue|kite cube)[, ]+","",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (string.IsNullOrWhiteSpace(text) || TryTimelineCommand(text)) return;
+        if(_selectingTimeline && UtteranceRouter.Classify(text)==SpeechIntent.Request)return;
         var kind = UtteranceRouter.Classify(text);
         if (spoken)
         {
@@ -210,7 +216,14 @@ public partial class App
                     _controlStrip?.Display("Ready","There is no paused action to continue.");
                     break;
                 }
-                await RunTurnAsync(next.Text, handsFree:next.Spoken);
+                try
+                {
+                    await RunTurnAsync(next.Text, handsFree: next.Spoken);
+                }
+                catch
+                {
+                    // A failed task must never abort the command pump or end the active voice session.
+                }
                 _currentRequest = null;
             }
         }

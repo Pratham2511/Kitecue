@@ -3,9 +3,37 @@
   <h1>Kitecue</h1>
   <p><strong>Speak a task. Watch it happen on Windows.</strong></p>
   <p>Local speech recognition · Hands-free follow-ups · Silent on-screen replies</p>
-  <p><a href="https://github.com/Pratham2511/Kitecue/releases/download/v0.5.1/Kitecue-0.5.1-win-x64.zip"><strong>Download for Windows x64</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Pratham2511/Kitecue/releases/tag/v0.5.1">Release notes and checksum</a> &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a></p>
+  <p><a href="https://github.com/Pratham2511/Kitecue/releases/download/v0.5.1/Kitecue-0.5.1-win-x64.zip"><strong>Previous stable release · 0.5.1</strong></a> &nbsp; · &nbsp; <a href="https://github.com/Pratham2511/Kitecue/releases/tag/v0.5.1">Release notes and checksum</a> &nbsp; · &nbsp; <a href="#build-from-source">Build from source</a></p>
   <img src="docs/working-example.png" width="458" alt="Example overlay showing an active microphone and a task in progress">
 </div>
+
+## New in 0.6.1
+
+Under **Settings → Voice → Pause before acting**, choose 0.9, 1.4 (default) or 2.2 seconds. In hands-free mode, brief pauses allow local decoding to start early. Only a final transcript reaches the planner. Speaking again during the pause invalidates the draft. For precise control, select push-to-talk and hold the hotkey until you finish. The audio buffer allows up to about a minute per turn.
+
+Windows accessibility reads have a time budget. Large trees may be partial, and timed-out scans invalidate old controls. Drag gestures now use intermediate positions, check focus and release on interruption. Confirm the result in the target app.
+
+For a numeric chart choose **Edit data** to change rows, paste two columns or load CSV/TSV. Manual edits stay out of automatic chart context for the model. If the data contains negatives or has no positive total, a pie or doughnut switches to bars.
+
+
+### Graphical answers
+
+Ask a tool-capable model for a chart using the numbers you say, type, or show in a window it can inspect. For example, “Compare 34 orders on Monday, 51 on Tuesday and 28 on Wednesday, then pin a note with the busiest day.” Ask for a new chart type or a revision in your next turn. The chart window offers **Copy** and **Save PNG** at 2000 × 1240. Use **… → Chart** to reopen the latest figure or view a labeled example if none exists.
+
+Kitecue supports pie, doughnut, line and bar charts, flowcharts, hub-and-spoke diagrams and custom node networks with arrows. It accepts up to 12 labels or eight sequential flow steps. Check figures against the source. A model can misread numbers, and a diagram is only as accurate as its input.
+
+The model can combine tools to look up information in a window, generate a chart, display a note and continue working. Chart data is used as context for follow-up requests. To clear a pinned note, say “Clear note”. This preview uses local speech recognition, UI Automation and on-demand window images with compatible models. It does not stream video to an AI service.
+
+### Desktop and voice
+
+- **Replies** float separately from the control bar. Say “Make your text bigger”, “Set your text to 32”, “Move your text to the top right” or “Reset captions”. The **…** menu has size and placement buttons. Responses pass clicks through to the application. History keeps longer replies.
+- **Scrolling** supports direct commands like “Scroll down”, “Scroll up 2 steps” and “Scroll right a little”. Use a connected tool-capable provider for requests like “Scroll down until you find pricing”. Some apps expose no scroll position to Windows.
+- **Documents** can take full multiline output. Try “Open a new Notepad document and write a short production checklist”. The document tool checks for a single empty editor before writing and reads the text back.
+- **Kdenlive drafts** require a saved project. Use **… → Kdenlive project…** to attach it, then use a connected tool-capable model in Auto or Do mode. Ask “Trim the timeline from 2 to 14 seconds, add a white title called Field notes from 0 to 3, and add a black title card called Take two from 4 to 6.” Follow up with “Change the title Field notes to orange.” Choose **Open draft** to review the latest copy. Use × to detach.
+
+Edits run in order. Times refer to the timeline after each preceding edit. Each successful edit writes a new .kdenlive file next to the attached one. Changes in an open editor must be saved before attachment. Draft editing uses project timing and your instructions. It cannot infer the best shots from the footage. Keep your originals and check the result in Kdenlive. Locked tracks, keyframes, subtitles and some project structures can prevent editing.
+
+<p align="center"><img src="docs/caption.png" alt="Floating text response" width="340"></p>
 
 ## What can I say?
 
@@ -20,12 +48,12 @@ Kitecue listens across requests during an active session. It uses Silero VAD to 
 
 ## Get started
 
-**Windows x64 · 0.5.1 · Portable and unsigned**
+**Windows x64 · 0.6.1 local preview · Portable and unsigned**
 
-Download the ZIP from Releases and compare its SHA-256 with the attached checksum using PowerShell.
+For the local preview, use the 0.6.1 ZIP from the artifacts folder. Compare its SHA-256 with the companion checksum using PowerShell.
 
 ```powershell
-Get-FileHash .\Kitecue-0.5.1-win-x64.zip -Algorithm SHA256
+Get-FileHash .\Kitecue-0.6.1-win-x64.zip -Algorithm SHA256
 ```
 
 Run **Kitecue.exe** from the extracted folder. Keep all DLLs and assets beside it. Quit any previous version from its tray menu first. This portable build is unsigned and includes its own .NET runtime.

@@ -2,11 +2,11 @@
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Kitecue"
  WindowStyle="None" ResizeMode="NoResize" Topmost="True" ShowActivated="False" ShowInTaskbar="False"
- SizeToContent="Height" Width="458" Background="Transparent" AllowsTransparency="True"
+ SizeToContent="Height" Width="436" Background="Transparent" AllowsTransparency="True"
  FontFamily="Segoe UI Variable, Segoe UI" TextOptions.TextFormattingMode="Display" Foreground="#F2F7FF" FontSize="13">
  <Window.Resources>
   <Style TargetType="Button">
-   <Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="#2A3040"/>
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="#24FFFFFF"/>
    <Setter Property="Foreground" Value="#E0E8F6"/><Setter Property="FontWeight" Value="SemiBold"/>
    <Setter Property="Padding" Value="11,6"/><Setter Property="Margin" Value="5,0,0,0"/>
    <Setter Property="MinHeight" Value="32"/><Setter Property="MinWidth" Value="32"/>
@@ -29,12 +29,14 @@
    <Setter Property="Padding" Value="0"/><Setter Property="Width" Value="32"/>
   </Style>
  </Window.Resources>
- <Border Background="#FA131721" CornerRadius="28" BorderBrush="#3C4558" BorderThickness="1" Padding="12,10" Margin="10">
+ <Border CornerRadius="30" BorderThickness="1" Padding="12,10" Margin="10">
+  <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint=".8,1"><GradientStop Color="#DB253348" Offset="0"/><GradientStop Color="#CB101725" Offset=".57"/><GradientStop Color="#DA131B28" Offset="1"/></LinearGradientBrush></Border.Background>
+  <Border.BorderBrush><LinearGradientBrush StartPoint="0,0" EndPoint=".1,1"><GradientStop Color="#92FFFFFF" Offset="0"/><GradientStop Color="#33D5DFEA" Offset="1"/></LinearGradientBrush></Border.BorderBrush>
   <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Opacity=".34"/></Border.Effect>
   <StackPanel>
    <DockPanel>
     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-     <Button x:Name="TalkButton" Content="Start session" Background="#77E1F4" Padding="15,7" Foreground="#0D2831" ToolTip="Start voice input · Ctrl + Alt + Space"/>
+     <Button x:Name="TalkButton" Content="Start session" Background="#F6F6F1" Padding="15,7" Foreground="#0D2831" ToolTip="Start voice input · Ctrl + Alt + Space"/>
      <Button Style="{StaticResource Icon}" x:Name="MuteButton" Content="&#xE720;" ToolTip="Mute microphone" AutomationProperties.Name="Mute microphone" Visibility="Collapsed"/>
      <Button Style="{StaticResource Icon}" x:Name="PauseButton" Content="&#xE769;" ToolTip="Pause task" AutomationProperties.Name="Pause task" Visibility="Collapsed"/>
      <Button x:Name="ResumeButton" Content="Resume" Visibility="Collapsed"/>
@@ -44,8 +46,7 @@
     </StackPanel>
     <DockPanel x:Name="Handle" Background="Transparent" Cursor="SizeAll" ToolTip="Drag to move">
      <Grid Width="40" Height="38" Margin="0,0,9,0">
-      <Ellipse Fill="#193744"/>
-      <Path x:Name="Mark" Data="M 4,13 L 22,3 L 14,23 L 11,15 Z M 11,15 L 22,3" StrokeLineJoin="Round" Stroke="#7FE5F4" StrokeThickness="1.8" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      <Image x:Name="Mark" Source="/Assets/Kitecue.png" Width="35" Height="35" RenderOptions.BitmapScalingMode="HighQuality"/>
       <StackPanel x:Name="Wave" HorizontalAlignment="Center" Orientation="Horizontal" Visibility="Collapsed"/>
       <ProgressBar x:Name="Meter" Visibility="Collapsed" Width="1" Height="1" Opacity="0" AutomationProperties.Name="Microphone volume"/>
      </Grid>
@@ -78,7 +79,7 @@
    </Border>
    <StackPanel x:Name="Entry" Visibility="Collapsed" Margin="0,10,0,1">
     <DockPanel>
-     <Button x:Name="SendButton" DockPanel.Dock="Right" Content="Send" Background="#77E1F4" Foreground="#11262D"/>
+     <Button x:Name="SendButton" DockPanel.Dock="Right" Content="Send" Background="#F6F6F1" Foreground="#11262D"/>
      <TextBox x:Name="Query" Background="#262E40" Foreground="White" CaretBrush="White" BorderThickness="0" Padding="9,6" VerticalContentAlignment="Center" AutomationProperties.Name="Type a request"/>
     </DockPanel>
    </StackPanel>
@@ -88,7 +89,21 @@
     <StackPanel Orientation="Horizontal">
      <Button x:Name="ModeAutoBtn" Content="Auto"/><Button x:Name="ModeAskBtn" Content="Ask"/><Button x:Name="ModeShowBtn" Content="Show"/><Button x:Name="ModeDoBtn" Content="Do"/>
     </StackPanel>
+    <StackPanel Orientation="Horizontal" Margin="0,10,0,2">
+     <TextBlock Text="Replies" Margin="7,0,12,0" VerticalAlignment="Center"/>
+     <Button x:Name="Decrease" Content="A−" ToolTip="Smaller text" AutomationProperties.Name="Smaller text"/>
+     <Button x:Name="Increase" Content="A+" ToolTip="Larger text" AutomationProperties.Name="Larger text"/>
+     <Button x:Name="Position" Content="Position" ToolTip="Place replies anywhere on the screen"/>
+     <Button x:Name="Dismiss" Content="Hide" ToolTip="Dismiss current reply"/>
+    </StackPanel>
+    <DockPanel Margin="0,8,0,0">
+     <Button x:Name="PickTimeline" DockPanel.Dock="Left" Content="Kdenlive project…" ToolTip="Attach a saved timeline for editing"/>
+     <Button x:Name="OpenDraft" DockPanel.Dock="Right" Content="Open draft" Visibility="Collapsed"/>
+     <Button x:Name="DetachTimeline" DockPanel.Dock="Right" Content="×" ToolTip="Detach project" Visibility="Collapsed"/>
+     <TextBlock x:Name="TimelineName" Margin="6,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
     <StackPanel Margin="0,7,0,0" Orientation="Horizontal">
+     <Button x:Name="ChartButton" Content="Chart" ToolTip="View your latest chart or start with a labeled example"/>
      <Button x:Name="SettingsButton" Content="Settings"/><Button x:Name="HistoryButton" Content="History"/><Button x:Name="HideButton" Content="Hide to tray"/>
     </StackPanel>
    </StackPanel>

@@ -9,6 +9,7 @@ using Xunit;
 
 namespace Kitecue.Tests.Windows;
 
+[Collection("WpfApp")]
 public sealed class WpfOverlayThreadingRegressionTests
 {
     [Theory]

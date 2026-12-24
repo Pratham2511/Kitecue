@@ -1,4 +1,4 @@
-Kitecue 0.5.1 • Windows x64
+Kitecue 0.6.1 • Windows x64
 
 Third-party components remain under their respective licenses. Copyright
 notices and terms are in licenses/ and assets/models/SILERO-VAD-LICENSE.txt.

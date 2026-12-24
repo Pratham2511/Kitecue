@@ -49,22 +49,47 @@ internal sealed class ContinuousVoiceSession
             settings.Language) { ShortCommands = true };
         using var life = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = life.Token;
-        var frames = Channel.CreateBounded<(float[] Pcm, TimeSpan Time)>(128);
-        var phrases = Channel.CreateBounded<float[]>(4);
-        var segmenter = new SpeechSegmenter(vad, preRollMs: 384, minSpeechMs: 96, trailingSilenceMs: 560, maxUtteranceMs: 24000)
-            { AdaptiveEndpoint = true };
+        // Full queues drop oldest audio rather than terminating the active voice session.
+        var frames = Channel.CreateBounded<(float[] Pcm, TimeSpan Time)>(
+            new BoundedChannelOptions(128) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+        var phrases = Channel.CreateBounded<(float[] Audio, long Revision, bool Preview)>(
+            new BoundedChannelOptions(8) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
+            dropped => { if (!dropped.Preview) Settled(); });
+        var segmenter = new SpeechSegmenter(
+            vad,
+            preRollMs: 384,
+            minSpeechMs: 160,
+            trailingSilenceMs: Math.Clamp(settings.SpeechPauseMs, 900, 2200),
+            maxUtteranceMs: 60000,
+            minVoicedRms: 0.008f);
+        segmenter.QuietPreview += (pcm,revision) =>
+        {
+            // Optional. Never block a final transcript behind a queue of drafts.
+            if (phrases.Reader.Count == 0 && pcm.Length <= 16000 * 8)
+                phrases.Writer.TryWrite((pcm,revision,true));
+        };
         segmenter.VoiceOnsetDetected += _ => { Onset(); status("Hearing you"); };
         segmenter.NoiseDiscarded += () => { Settled(); status("Listening"); };
-        segmenter.SegmentAborted += _ => throw new InvalidOperationException("Long request discarded. Restart and split it into shorter steps.");
+        segmenter.SegmentAborted += _ =>
+        {
+            // Drop overly long recording without killing the voice session.
+            Settled();
+            status("Long audio dropped · Listening");
+        };
         segmenter.UtteranceFinalized += (pcm, _, _) =>
         {
-            if (!phrases.Writer.TryWrite(pcm)) throw new InvalidOperationException("Speech queue full. Paused to avoid missing a command.");
-            status("Transcribing");
+            if (phrases.Writer.TryWrite((pcm, segmenter.VoiceRevision, false)))
+                status("Transcribing");
+            else
+            {
+                Settled();
+                status("Listening");
+            }
         };
         long last = 0;
         void Meter(AudioMetrics m)
         {
-            if (m.DroppedFrames > 0) Lost("Some audio was lost. Restart the session.");
+            // Transient dropped frames should drop audio silently, not end the session.
             var now = Environment.TickCount64;
             if (now - last < 40) return;
             last = now;
@@ -72,7 +97,7 @@ internal sealed class ContinuousVoiceSession
         }
         void Feed(ReadOnlyMemory<float> pcm, int rate, TimeSpan t)
         {
-            if (!frames.Writer.TryWrite((pcm.ToArray(),t))) Lost("Audio buffer full. Please restart.");
+            frames.Writer.TryWrite((pcm.ToArray(), t));
         }
         void Lost(string detail) => frames.Writer.TryComplete(new IOException(detail));
 
@@ -86,16 +111,38 @@ internal sealed class ContinuousVoiceSession
         }
         async Task Decode()
         {
-            await foreach (var pcm in phrases.Reader.ReadAllAsync(token))
+            SpeechTranscript? draft = null;
+            long revision = -1;
+            await foreach (var part in phrases.Reader.ReadAllAsync(token))
             {
                 token.ThrowIfCancellationRequested();
-                var result = await asr.TranscribeAsync(pcm, null, token).ConfigureAwait(false);
+                if (part.Preview)
+                {
+                    draft = await asr.TranscribeAsync(part.Audio, null, token).ConfigureAwait(false);
+                    revision = part.Revision;
+                    continue; // Draft text must never reach the planner or input controller.
+                }
+                var result = revision == part.Revision && draft is not null && !string.IsNullOrWhiteSpace(draft.NormalizedText)
+                    ? draft : await asr.TranscribeAsync(part.Audio, null, token).ConfigureAwait(false);
+                draft = null;
                 token.ThrowIfCancellationRequested();
-                if (!string.IsNullOrWhiteSpace(result.NormalizedText))
-                    await deliver(result.RawText).ConfigureAwait(false);
-                else status("Try again");
+                string? cleaned = SpeechTranscriptFilter.CleanAndFilter(result.RawText, result.Confidence);
+                if (!string.IsNullOrWhiteSpace(cleaned))
+                {
+                    try
+                    {
+                        await deliver(cleaned).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                    catch
+                    {
+                        // A failed task or command dispatch must never terminate the voice session.
+                    }
+                }
+                else status("Listening");
                 Settled();
-                if (!token.IsCancellationRequested) status("Listening");
+                lock (_gate)
+                    if (_pending == 0 && !token.IsCancellationRequested) status("Listening");
             }
         }
         input.DeviceLost += Lost;

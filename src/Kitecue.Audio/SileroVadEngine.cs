@@ -162,6 +162,7 @@ public sealed class SpeechSegmenter
     private readonly int _trailingSilenceSamples;
     private readonly int _maxUtteranceSamples;
     private readonly float _speechThreshold;
+    private readonly float _minVoicedRms;
 
     private readonly Queue<float> _preRoll = new();
     private readonly List<float> _accumulator = new();
@@ -169,6 +170,8 @@ public sealed class SpeechSegmenter
 
     private bool _inSpeech;
     private int _voicedSamples;
+    private double _voicedEnergySum;
+    private int _voicedEnergySamples;
     private int _silenceSamples;
     private TimeSpan _speechStartMono;
 
@@ -178,7 +181,8 @@ public sealed class SpeechSegmenter
         int minSpeechMs = 150,
         int trailingSilenceMs = 420,
         int maxUtteranceMs = 15000,
-        float speechThreshold = 0.45f)
+        float speechThreshold = 0.45f,
+        float minVoicedRms = 0f)
     {
         _vad = vad;
         _preRollSamples = preRollMs * 16;
@@ -186,12 +190,18 @@ public sealed class SpeechSegmenter
         _trailingSilenceSamples = trailingSilenceMs * 16;
         _maxUtteranceSamples = maxUtteranceMs * 16;
         _speechThreshold = speechThreshold;
+        _minVoicedRms = Math.Max(0f, minVoicedRms);
     }
 
     public event Action<TimeSpan>? VoiceOnsetDetected;
     public event Action<float[], TimeSpan, TimeSpan>? UtteranceFinalized;
     public event Action<string>? SegmentAborted;
     public event Action? NoiseDiscarded;
+    // Speculation can overlap CPU decoding with the quiet tail. A revision changes on
+    // every voiced frame, so a resumed clause always invalidates the draft.
+    public event Action<float[],long>? QuietPreview;
+    public long VoiceRevision { get; private set; }
+    private bool _previewSent;
     public bool AdaptiveEndpoint { get; init; }
     public bool HasSpeech => _inSpeech;
 
@@ -201,9 +211,28 @@ public sealed class SpeechSegmenter
         _preRoll.Clear();
         _accumulator.Clear();
         _pendingRemainder.Clear();
+        _previewSent = false;
         _inSpeech = false;
         _voicedSamples = 0;
+        _voicedEnergySum = 0;
+        _voicedEnergySamples = 0;
         _silenceSamples = 0;
+    }
+
+    private void AccumulateVoicedEnergy(ReadOnlySpan<float> frame)
+    {
+        double sum = 0;
+        for (int i = 0; i < frame.Length; i++) sum += (double)frame[i] * frame[i];
+        _voicedEnergySum += sum;
+        _voicedEnergySamples += frame.Length;
+    }
+
+    private bool MeetsVoicedEnergyFloor()
+    {
+        if (_minVoicedRms <= 0f) return true;
+        if (_voicedEnergySamples <= 0) return false;
+        double rms = Math.Sqrt(_voicedEnergySum / _voicedEnergySamples);
+        return rms >= _minVoicedRms;
     }
 
     public void Push16kMono(ReadOnlySpan<float> samples, TimeSpan timestampMono)
@@ -221,6 +250,7 @@ public sealed class SpeechSegmenter
 
             float prob = _vad.ProcessFrame(frameBuf);
             bool isVoice = prob >= _speechThreshold;
+            if (isVoice) VoiceRevision++;
 
             if (!_inSpeech)
             {
@@ -234,6 +264,9 @@ public sealed class SpeechSegmenter
                 {
                     _inSpeech = true;
                     _voicedSamples = frameSize;
+                    _voicedEnergySum = 0;
+                    _voicedEnergySamples = 0;
+                    AccumulateVoicedEnergy(frameBuf);
                     _silenceSamples = 0;
                     _speechStartMono = timestampMono;
                     _accumulator.Clear();
@@ -255,16 +288,23 @@ public sealed class SpeechSegmenter
                 if (isVoice)
                 {
                     _voicedSamples += frameSize;
+                    AccumulateVoicedEnergy(frameBuf);
                     _silenceSamples = 0;
                 }
                 else
                 {
                     _silenceSamples += frameSize;
+                    if (QuietPreview != null && !_previewSent && _silenceSamples >= 9600 &&
+                        _voicedSamples >= _minSpeechSamples && MeetsVoicedEnergyFloor() && _trailingSilenceSamples > _silenceSamples)
+                    {
+                        _previewSent = true;
+                        QuietPreview.Invoke(_accumulator.ToArray(), VoiceRevision);
+                    }
                     int endpoint = AdaptiveEndpoint ? (_voicedSamples < 6400 ? 6720 :
                         _voicedSamples > 32000 ? 10880 : _trailingSilenceSamples) : _trailingSilenceSamples;
                     if (_silenceSamples >= endpoint)
                     {
-                        if (_voicedSamples >= _minSpeechSamples)
+                        if (_voicedSamples >= _minSpeechSamples && MeetsVoicedEnergyFloor())
                         {
                             var finalBuf = _accumulator.ToArray();
                             var start = _speechStartMono;
@@ -293,14 +333,17 @@ public sealed class SpeechSegmenter
         _vad.Reset();
         _preRoll.Clear();
         _accumulator.Clear();
+        _previewSent = false;
         _inSpeech = false;
         _voicedSamples = 0;
+        _voicedEnergySum = 0;
+        _voicedEnergySamples = 0;
         _silenceSamples = 0;
     }
 
     public void FlushIfInSpeech(TimeSpan timestampMono)
     {
-        if (_inSpeech && _voicedSamples >= _minSpeechSamples && _accumulator.Count > 0)
+        if (_inSpeech && _voicedSamples >= _minSpeechSamples && MeetsVoicedEnergyFloor() && _accumulator.Count > 0)
         {
             var finalBuf = _accumulator.ToArray();
             var start = _speechStartMono;

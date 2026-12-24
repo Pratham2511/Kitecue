@@ -176,8 +176,8 @@ public sealed class AppDiscoveryLauncher : IAppLauncher
         {
             string scratchDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kitecue", "Scratch");
             Directory.CreateDirectory(scratchDir);
-            string scratchFile = Path.Combine(scratchDir, $"kitecue-note-{DateTime.Now:yyyyMMdd-HHmmss}.txt");
-            File.WriteAllText(scratchFile, string.Empty);
+            string scratchFile = Path.Combine(scratchDir, $"kitecue-note-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.txt");
+            using (new FileStream(scratchFile,FileMode.CreateNew,FileAccess.Write)) {}
             string expectedStem = Path.GetFileNameWithoutExtension(scratchFile);
             Process.Start(new ProcessStartInfo("notepad.exe", $"\"{scratchFile}\"") { UseShellExecute = true });
 
@@ -194,9 +194,77 @@ public sealed class AppDiscoveryLauncher : IAppLauncher
                     return match;
                 }
             }
+            return null; // Never fall through into an unrelated open document.
         }
 
         return await FocusOrLaunchAsync(appQuery, uia, cancellationToken).ConfigureAwait(false);
+    }
+
+    public static string GetDefaultBrowserProcessName()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice");
+            string? progId = key?.GetValue("ProgId") as string;
+            if (!string.IsNullOrWhiteSpace(progId))
+            {
+                string lower = progId.ToLowerInvariant();
+                if (lower.Contains("edge")) return "msedge";
+                if (lower.Contains("chrome")) return "chrome";
+                if (lower.Contains("firefox")) return "firefox";
+                if (lower.Contains("brave")) return "brave";
+                if (lower.Contains("opera")) return "opera";
+                if (lower.Contains("vivaldi")) return "vivaldi";
+                if (lower.Contains("arc")) return "Arc";
+                if (lower.Contains("zen")) return "zen";
+            }
+        }
+        catch { }
+        return "msedge";
+    }
+
+    public static bool IsBrowserProcessName(string? procName) =>
+        !string.IsNullOrWhiteSpace(procName) &&
+        procName.Trim().ToLowerInvariant() is "msedge" or "chrome" or "firefox" or "brave" or "opera" or "vivaldi" or "arc" or "waterfox" or "zen" or "iexplore";
+
+    public async Task<WindowIdentity?> OpenUrlInDefaultBrowserAsync(
+        string url,
+        IUiaBroker uia,
+        CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri) ||
+            !(uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+              uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        string defaultProc = GetDefaultBrowserProcessName();
+        cancellationToken.ThrowIfCancellationRequested();
+        Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+
+        // Wait up to 6s for a browser window to actually come to the foreground
+        for (int i = 0; i < 30; i++)
+        {
+            await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+            var fg = await uia.GetForegroundWindowAsync(cancellationToken).ConfigureAwait(false);
+            if (fg is not null && (fg.ProcessName.Equals(defaultProc, StringComparison.OrdinalIgnoreCase) || IsBrowserProcessName(fg.ProcessName)))
+                return fg;
+
+            // After 1.6s, if a browser window exists but wasn't foregrounded by Windows, attempt to focus it once and re-check foreground
+            if (i == 8 || i == 16)
+            {
+                var wins = await uia.ListTopLevelWindowsAsync(cancellationToken).ConfigureAwait(false);
+                var browserWin = wins.FirstOrDefault(w => w.ProcessName.Equals(defaultProc, StringComparison.OrdinalIgnoreCase))
+                    ?? wins.FirstOrDefault(w => IsBrowserProcessName(w.ProcessName));
+                if (browserWin is not null)
+                {
+                    await uia.FocusWindowAsync(browserWin, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+        return null;
     }
 
     public async Task<IReadOnlyList<WindowIdentity>> FindMatchingWindowsAsync(

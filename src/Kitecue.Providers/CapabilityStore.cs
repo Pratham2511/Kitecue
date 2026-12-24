@@ -28,7 +28,9 @@ public sealed record StoredCapabilityEntry(
     string? EffectiveRoute = null,
     string? EffectiveModel = null,
     string? LastError = null,
-    DateTimeOffset LastCheckedUtc = default);
+    DateTimeOffset LastCheckedUtc = default,
+    bool? SupportsEffortNone = null,
+    IReadOnlyList<string>? SupportedReasoningEfforts = null);
 
 /// <summary>
 /// Persists verified model capabilities and working routes per
@@ -91,6 +93,48 @@ public sealed class CapabilityStore
                 .OrderByDescending(e => e.LastCheckedUtc)
                 .Select(e => e.EffectiveRoute)
                 .FirstOrDefault();
+        }
+    }
+
+    public bool? GetSupportsEffortNone(CapabilityCacheKey key)
+    {
+        lock (_gate)
+        {
+            return _entries.TryGetValue(key.ToStorageKey(), out var entry) ? entry.SupportsEffortNone : null;
+        }
+    }
+
+    public void SetReasoningSupport(
+        CapabilityCacheKey key,
+        bool? supportsEffortNone,
+        IReadOnlyList<string>? supportedReasoningEfforts = null,
+        DateTimeOffset? checkedAtUtc = null)
+    {
+        lock (_gate)
+        {
+            string sk = key.ToStorageKey();
+            if (!_entries.TryGetValue(sk, out var existing))
+            {
+                existing = new StoredCapabilityEntry(
+                    key.ProviderId,
+                    key.AccountHash,
+                    key.Region,
+                    key.ModelId,
+                    key.EndpointPath,
+                    key.Version,
+                    new Dictionary<ModelRole, CapabilityStatus>(),
+                    key.EndpointPath,
+                    key.ModelId,
+                    null,
+                    checkedAtUtc ?? DateTimeOffset.UtcNow);
+            }
+            _entries[sk] = existing with
+            {
+                SupportsEffortNone = supportsEffortNone ?? existing.SupportsEffortNone,
+                SupportedReasoningEfforts = supportedReasoningEfforts ?? existing.SupportedReasoningEfforts,
+                LastCheckedUtc = checkedAtUtc ?? existing.LastCheckedUtc
+            };
+            SaveUnlocked();
         }
     }
 

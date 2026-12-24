@@ -33,6 +33,7 @@ docs/evidence/
 *.wav
 *.mp4
 *.kdenlive
+!src/Kitecue.Kdenlive/
 *.webm
 *.webp
 *.mkv

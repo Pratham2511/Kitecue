@@ -350,10 +350,21 @@ public sealed class OpenAiCompatClient : IDisposable
                         {
                             int pt = usageEl.TryGetProperty("prompt_tokens", out var pte) && pte.TryGetInt32(out int ptv) ? ptv : 0;
                             int ct = usageEl.TryGetProperty("completion_tokens", out var cte) && cte.TryGetInt32(out int ctv) ? ctv : 0;
+                            int cached = 0;
+                            if (usageEl.TryGetProperty("prompt_tokens_details", out var ptd) && ptd.ValueKind == JsonValueKind.Object &&
+                                ptd.TryGetProperty("cached_tokens", out var cche1) && cche1.TryGetInt32(out int cchv1))
+                            {
+                                cached = cchv1;
+                            }
+                            else if (usageEl.TryGetProperty("input_tokens_details", out var itd) && itd.ValueKind == JsonValueKind.Object &&
+                                     itd.TryGetProperty("cached_tokens", out var cche2) && cche2.TryGetInt32(out int cchv2))
+                            {
+                                cached = cchv2;
+                            }
                             decimal? cost = usageEl.TryGetProperty("cost", out var ce) && ce.TryGetDecimal(out decimal cv) ? cv : null;
                             _usage.RecordUsage(pt, ct, cost);
                             yield return new ProviderStreamEvent("usage", PromptTokens: pt, CompletionTokens: ct, EstimatedCostUsd: cost,
-                                EffectiveModel: effectiveModel, EffectiveRoute: effectiveProvider ?? endpointPath);
+                                EffectiveModel: effectiveModel, EffectiveRoute: effectiveProvider ?? endpointPath, CachedTokens: cached);
                         }
 
                         if (root.TryGetProperty("choices", out var choicesEl) && choicesEl.ValueKind == JsonValueKind.Array)
@@ -523,9 +534,11 @@ public sealed class OpenAiCompatClient : IDisposable
             {
                 int pt = uEl.TryGetProperty("input_tokens", out var pte) && pte.TryGetInt32(out int ptv) ? ptv : 0;
                 int ct = uEl.TryGetProperty("output_tokens", out var cte) && cte.TryGetInt32(out int ctv) ? ctv : 0;
+                int cached = uEl.TryGetProperty("input_tokens_details", out var itd) && itd.ValueKind == JsonValueKind.Object &&
+                             itd.TryGetProperty("cached_tokens", out var cche) && cche.TryGetInt32(out int cchv) ? cchv : 0;
                 _usage.RecordUsage(pt, ct, null);
                 list.Add(new ProviderStreamEvent("usage", PromptTokens: pt, CompletionTokens: ct,
-                    EffectiveModel: effectiveModel, EffectiveRoute: endpointPath));
+                    EffectiveModel: effectiveModel, EffectiveRoute: endpointPath, CachedTokens: cached));
             }
             list.Add(new ProviderStreamEvent("done", EffectiveModel: effectiveModel, EffectiveRoute: endpointPath));
         }

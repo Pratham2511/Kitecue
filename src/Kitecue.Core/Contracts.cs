@@ -31,7 +31,7 @@ public sealed record UiElementInfo(
     bool IsPrivate,
     string? Value,
     IReadOnlyList<string> SupportedPatterns,
-    int Depth);
+    int Depth, double? ScrollY = null, double? ScrollX = null);
 
 public sealed record UiObservation(
     long ObservationId,
@@ -43,6 +43,7 @@ public sealed record UiObservation(
     string? ModalTitle,
     CaptureGeometry? CaptureGeometry = null)
 {
+    public bool Partial { get; init; }
     public UiElementInfo? FindElement(string elementId)
         => Elements.FirstOrDefault(e => string.Equals(e.ElementId, elementId, StringComparison.Ordinal));
 }
@@ -120,6 +121,7 @@ public interface IUiaBroker : IDisposable
     Task<IReadOnlyList<WindowIdentity>> ListTopLevelWindowsAsync(CancellationToken cancellationToken);
     Task<UiObservation?> ObserveWindowAsync(WindowIdentity window, long observationId, CancellationToken cancellationToken);
     Task<bool> InvokeAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken);
+    Task<bool> FocusElementAsync(WindowIdentity window, UiElementInfo target, CancellationToken ct) => Task.FromResult(false);
     Task<bool> HasEditableFocusAsync(WindowIdentity window, UiElementInfo target, CancellationToken ct) => Task.FromResult(false);
     Task<bool> SetValueAsync(WindowIdentity window, UiElementInfo target, string value, CancellationToken cancellationToken);
     Task<bool> ToggleAsync(WindowIdentity window, UiElementInfo target, CancellationToken cancellationToken);
@@ -168,6 +170,7 @@ public interface IInput
     Task<bool> DoubleClickAsync(PointD screenPx, CancellationToken cancellationToken) => ClickAsync(screenPx, cancellationToken);
     Task<bool> RightClickAsync(PointD screenPx, CancellationToken cancellationToken) => Task.FromResult(false);
     Task<bool> DragAndDropAsync(PointD fromPx, PointD toPx, CancellationToken cancellationToken) => Task.FromResult(false);
+    Task<bool> HorizontalScrollAsync(PointD screenPx, int wheelDelta, CancellationToken ct) => Task.FromResult(false);
     Task<bool> MouseScrollAsync(PointD screenPx, int wheelDelta, CancellationToken cancellationToken) => Task.FromResult(false);
 }
 
@@ -215,7 +218,8 @@ public sealed record ProviderModelInfo(
     IReadOnlyList<string> OutputModalities,
     IReadOnlyList<string> SupportedParameters,
     decimal? PromptPricePerMillion = null,
-    decimal? CompletionPricePerMillion = null);
+    decimal? CompletionPricePerMillion = null,
+    IReadOnlyList<string>? SupportedReasoningEfforts = null);
 
 public enum CapabilityStatus
 {
@@ -249,7 +253,8 @@ public sealed record ProviderStreamEvent(
     string? ErrorCode = null,
     string? ErrorMessage = null,
     string? EffectiveModel = null,
-    string? EffectiveRoute = null);
+    string? EffectiveRoute = null,
+    int? CachedTokens = null);
 
 public sealed record ProviderTurnRequest(
     string ModelId,
@@ -259,7 +264,8 @@ public sealed record ProviderTurnRequest(
     string? RouteOverride = null,
     bool RequireParameters = true,
     int MaxTokens = 1024,
-    string? DataCollectionPolicy = null);
+    string? DataCollectionPolicy = null,
+    string? ReasoningEffort = null);
 
 public sealed record ProviderToolCallItem(
     string CallId,

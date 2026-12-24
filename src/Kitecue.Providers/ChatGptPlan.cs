@@ -13,7 +13,7 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace Kitecue.Providers;
 
-public sealed record PlanModel(string Id, string Label)
+public sealed record PlanModel(string Id, string Label, IReadOnlyList<string>? SupportedReasoningEfforts = null)
 {
     public override string ToString() => Label;
 }
@@ -55,10 +55,43 @@ public sealed class ChatGptPlan : IModelProvider
             : SharedClient;
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> EffortNoneMemory =
+        new(StringComparer.OrdinalIgnoreCase);
+
     public string? ReasoningEffort { get; set; }
     public string ProviderId => "chatgpt";
     public string DisplayName => "ChatGPT Subscription";
     public SessionUsageTracker Usage => _usage;
+
+    private CapabilityCacheKey ModelKey(string modelId) =>
+        new(ProviderId, AccountHash, "chatgpt", modelId, "/v1/responses", "v1");
+
+    public bool? GetCachedEffortNoneSupport(string modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return null;
+        if (EffortNoneMemory.TryGetValue(modelId, out bool mem)) return mem;
+        return _capabilities?.GetSupportsEffortNone(ModelKey(modelId));
+    }
+
+    public void RememberEffortNoneSupport(string modelId, bool supported, IReadOnlyList<string>? supportedLevels = null)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return;
+        EffortNoneMemory[modelId] = supported;
+        _capabilities?.SetReasoningSupport(ModelKey(modelId), supported, supportedLevels, _clock.UtcNow);
+    }
+
+    public string ResolveEffectiveEffort(string modelId, string? requestedEffort)
+    {
+        string norm = (requestedEffort ?? "auto").Trim().ToLowerInvariant();
+        if (norm is "none" or "low" or "medium" or "high")
+        {
+            if (norm == "none" && GetCachedEffortNoneSupport(modelId) == false)
+                return "low";
+            return norm;
+        }
+        // Auto (or legacy "balanced"): use "none" if this model accepted it, otherwise "low"
+        return GetCachedEffortNoneSupport(modelId) == true ? "none" : "low";
+    }
 
     private sealed record Session(string ClientId, string Subject, string Email, string Access, string Refresh,
         string IdToken, string Scope, DateTimeOffset Expires)
@@ -272,9 +305,41 @@ public sealed class ChatGptPlan : IModelProvider
             401 => ("unauthorized", "ChatGPT session expired (401). Reconnect your ChatGPT account in Settings → Models."),
             403 => ("forbidden", "ChatGPT plan access denied (403). Check plan permissions and selected model."),
             429 => ("throttled", "ChatGPT plan is rate-limited or out of usage quota (429). Wait a moment and try again."),
+            400 when IsEffortRejectionBody(lower) => ("unsupported_effort", $"ChatGPT rejected the requested reasoning effort (400). {(body.Length > 180 ? body[..180] : body)}"),
             400 => ("unsupported_feature", $"ChatGPT rejected the request (400). Model may not support this tool or image input. {(body.Length > 180 ? body[..180] : body)}"),
             _ => ("http_error", $"ChatGPT request failed ({(int)status}).")
         };
+    }
+
+    internal static bool IsEffortRejectionBody(string lowerBody) =>
+        lowerBody.Contains("reasoning.effort", StringComparison.Ordinal) ||
+        lowerBody.Contains("reasoning_effort", StringComparison.Ordinal) ||
+        (lowerBody.Contains("effort", StringComparison.Ordinal) &&
+         (lowerBody.Contains("unsupported", StringComparison.Ordinal) ||
+          lowerBody.Contains("invalid", StringComparison.Ordinal) ||
+          lowerBody.Contains("not supported", StringComparison.Ordinal) ||
+          lowerBody.Contains("reasoning", StringComparison.Ordinal)));
+
+    internal static IReadOnlyList<string> ParseSupportedReasoningLevels(JsonElement modelElement)
+    {
+        var levels = new List<string>();
+        foreach (var propName in new[] { "supported_reasoning_levels", "reasoning_levels", "supported_effort_levels", "reasoning_efforts" })
+        {
+            if (!modelElement.TryGetProperty(propName, out var arr) || arr.ValueKind != JsonValueKind.Array) continue;
+            foreach (var item in arr.EnumerateArray())
+            {
+                string? val = item.ValueKind == JsonValueKind.String
+                    ? item.GetString()
+                    : (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("effort", out var ef) && ef.ValueKind == JsonValueKind.String
+                        ? ef.GetString()
+                        : (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("level", out var lv) && lv.ValueKind == JsonValueKind.String
+                            ? lv.GetString()
+                            : null));
+                if (!string.IsNullOrWhiteSpace(val) && !levels.Contains(val, StringComparer.OrdinalIgnoreCase))
+                    levels.Add(val.Trim().ToLowerInvariant());
+            }
+        }
+        return levels;
     }
 
     public async Task<List<PlanModel>> ModelsAsync(CancellationToken ct)
@@ -282,14 +347,70 @@ public sealed class ChatGptPlan : IModelProvider
         using var request = new HttpRequestMessage(HttpMethod.Get, Resource + "/models");
         using var response = await SendAsync(request, ct);
         var data = await response.Content.ReadFromJsonAsync<JsonElement>(ct);
-        return data.GetProperty("models").EnumerateArray().Where(m => Field(m, "visibility") == "list" && Field(m, "slug") != "")
-            .Select(m => new PlanModel(Field(m, "slug"), Field(m, "display_name") is { Length: > 0 } name ? name : Field(m, "slug"))).ToList();
+        var result = new List<PlanModel>();
+        foreach (var m in data.GetProperty("models").EnumerateArray())
+        {
+            if (Field(m, "visibility") != "list") continue;
+            string slug = Field(m, "slug");
+            if (string.IsNullOrEmpty(slug)) continue;
+            string display = Field(m, "display_name") is { Length: > 0 } name ? name : slug;
+            var levels = ParseSupportedReasoningLevels(m);
+            if (levels.Count > 0 && _capabilities is not null)
+                _capabilities.SetReasoningSupport(ModelKey(slug), null, levels, _clock.UtcNow);
+            result.Add(new PlanModel(slug, display, levels.Count > 0 ? levels : null));
+        }
+        return result;
+    }
+
+    public async Task<(bool Accepted, string Detail)> ProbeReasoningNoneAsync(string modelId, CancellationToken ct)
+    {
+        if (!Connected) return (false, Status);
+        var dummyTool = new ProviderToolDefinition(
+            "kitecue_ping",
+            "No-op probe tool.",
+            """{"type":"object","properties":{"ok":{"type":"boolean"}},"additionalProperties":false}""");
+        var probeReq = new ProviderTurnRequest(
+            ModelId: modelId,
+            SystemPrompt: "Reply with OK.",
+            Messages: [new ProviderMessage("user", "Say OK.")],
+            Tools: [dummyTool],
+            MaxTokens: 32,
+            ReasoningEffort: "none");
+
+        string? errCode = null, errMsg = null;
+        bool sawDone = false;
+        await foreach (var ev in StreamTurnSingleAsync(probeReq, "none", ct).ConfigureAwait(false))
+        {
+            if (ev.Kind == "done") sawDone = true;
+            if (ev.Kind == "error") { errCode = ev.ErrorCode; errMsg = ev.ErrorMessage; }
+        }
+
+        if (sawDone && errMsg is null)
+        {
+            RememberEffortNoneSupport(modelId, true);
+            return (true, "Accepted effort=none with function tool.");
+        }
+
+        if (errCode == "unsupported_effort")
+        {
+            RememberEffortNoneSupport(modelId, false);
+            return (false, errMsg ?? "Rejected effort=none.");
+        }
+
+        // If 400 mentioned effort/reasoning, remember false; otherwise surface error honestly without caching false.
+        if (errMsg is not null && IsEffortRejectionBody(errMsg.ToLowerInvariant()))
+        {
+            RememberEffortNoneSupport(modelId, false);
+            return (false, errMsg);
+        }
+
+        return (false, errMsg ?? "Probe did not complete.");
     }
 
     public async Task<IReadOnlyList<ProviderModelInfo>> ListModelsAsync(CancellationToken cancellationToken)
     {
         var list = await ModelsAsync(cancellationToken).ConfigureAwait(false);
-        return list.Select(m => new ProviderModelInfo(m.Id, m.Label, ["text"], ["text"], [])).ToList();
+        return list.Select(m => new ProviderModelInfo(m.Id, m.Label, ["text"], ["text"], [], SupportedReasoningEfforts: m.SupportedReasoningEfforts)).ToList();
     }
 
     public async Task<CapabilityProbeResult> ProbeCapabilityAsync(string modelId, ModelRole role, CancellationToken cancellationToken)
@@ -329,6 +450,42 @@ public sealed class ChatGptPlan : IModelProvider
         ProviderTurnRequest request,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        string? requested = request.ReasoningEffort ?? ReasoningEffort;
+        string? effectiveEffort = string.IsNullOrWhiteSpace(requested)
+            ? null
+            : (string.Equals(requested, "auto", StringComparison.OrdinalIgnoreCase) || string.Equals(requested, "balanced", StringComparison.OrdinalIgnoreCase)
+                ? ResolveEffectiveEffort(request.ModelId, requested)
+                : requested.Trim().ToLowerInvariant());
+
+        if (effectiveEffort == "none" && GetCachedEffortNoneSupport(request.ModelId) == false)
+            effectiveEffort = "low";
+
+        bool retryWithLow = false;
+        await foreach (var ev in StreamTurnSingleAsync(request, effectiveEffort, cancellationToken).ConfigureAwait(false))
+        {
+            if (ev.Kind == "error" && ev.ErrorCode == "unsupported_effort" && effectiveEffort == "none")
+            {
+                RememberEffortNoneSupport(request.ModelId, false);
+                retryWithLow = true;
+                break;
+            }
+            yield return ev;
+        }
+
+        if (retryWithLow)
+        {
+            await foreach (var ev in StreamTurnSingleAsync(request, "low", cancellationToken).ConfigureAwait(false))
+            {
+                yield return ev;
+            }
+        }
+    }
+
+    private async IAsyncEnumerable<ProviderStreamEvent> StreamTurnSingleAsync(
+        ProviderTurnRequest request,
+        string? effectiveEffort,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         if (!_usage.TryReserveRequest(out var capErr))
         {
             yield return new ProviderStreamEvent("error", ErrorCode: "session_cap", ErrorMessage: capErr);
@@ -352,7 +509,7 @@ public sealed class ChatGptPlan : IModelProvider
             yield break;
         }
 
-        string payload = BuildResponsesPayload(request, ReasoningEffort);
+        string payload = BuildResponsesPayload(request, effectiveEffort);
         using var httpReq = new HttpRequestMessage(HttpMethod.Post, Resource + "/responses")
         {
             Content = new StringContent(payload, Encoding.UTF8, "application/json")
@@ -445,8 +602,9 @@ public sealed class ChatGptPlan : IModelProvider
             ["input"] = input
         };
 
-        if (effort is "low" or "medium" or "high")
-            body["reasoning"] = new { effort };
+        string? eff = (effort ?? request.ReasoningEffort)?.Trim().ToLowerInvariant();
+        if (eff is "none" or "low" or "medium" or "high")
+            body["reasoning"] = new { effort = eff };
 
         if (request.Tools is { Count: > 0 })
         {
@@ -565,8 +723,10 @@ public sealed class ChatGptPlan : IModelProvider
                         {
                             int pt = uObj.TryGetProperty("input_tokens", out var pte) && pte.TryGetInt32(out int ptv) ? ptv : 0;
                             int ctok = uObj.TryGetProperty("output_tokens", out var cte) && cte.TryGetInt32(out int ctv) ? ctv : 0;
+                            int cached = uObj.TryGetProperty("input_tokens_details", out var itd) && itd.ValueKind == JsonValueKind.Object &&
+                                         itd.TryGetProperty("cached_tokens", out var cche) && cche.TryGetInt32(out int cchv) ? cchv : 0;
                             usage.RecordUsage(pt, ctok, null);
-                            yield return new ProviderStreamEvent("usage", PromptTokens: pt, CompletionTokens: ctok, EffectiveModel: effectiveModel, EffectiveRoute: "/v1/responses");
+                            yield return new ProviderStreamEvent("usage", PromptTokens: pt, CompletionTokens: ctok, EffectiveModel: effectiveModel, EffectiveRoute: "/v1/responses", CachedTokens: cached);
                         }
                         yield return new ProviderStreamEvent("done", EffectiveModel: effectiveModel, EffectiveRoute: "/v1/responses");
                         yield break;

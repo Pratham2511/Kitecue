@@ -41,7 +41,7 @@ public sealed class DesktopProviderContractTests
                     "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"{\\\"window_title\\\":\"}\n\n" +
                     "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"item_1\",\"delta\":\"\\\"Notepad\\\"}\"}\n\n" +
                     "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"item_1\",\"arguments\":\"{\\\"window_title\\\":\\\"Notepad\\\"}\"}\n\n" +
-                    "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5\",\"usage\":{\"input_tokens\":40,\"output_tokens\":12}}}\n\n";
+                    "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5\",\"usage\":{\"input_tokens\":40,\"output_tokens\":12,\"input_tokens_details\":{\"cached_tokens\":24}}}}\n\n";
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new FragmentedStreamContent(sse1, 8) });
             }
 
@@ -76,7 +76,7 @@ public sealed class DesktopProviderContractTests
         var tc = Assert.Single(evs1, e => e.Kind == "tool_call");
         Assert.Equal("call_1", tc.ToolCallId);
         Assert.Equal("inspect_window", tc.ToolName);
-        Assert.Contains(evs1, e => e.Kind == "usage" && e.PromptTokens == 40);
+        Assert.Contains(evs1, e => e.Kind == "usage" && e.PromptTokens == 40 && e.CompletionTokens == 12 && e.CachedTokens == 24);
         Assert.Contains(evs1, e => e.Kind == "done");
 
         // Turn 2 partial stream: zero tool_call emitted, incomplete_stream error emitted!
@@ -169,6 +169,77 @@ public sealed class DesktopProviderContractTests
         string body = await resp.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
         Assert.Contains("point_to_element", body);
         Assert.DoesNotContain("click_element", body);
+    }
+
+    [Fact]
+    public async Task ChatGptPlan_RetriesWithLowOnEffortRejection_RemembersPerModel_AndReadsModelsReasoningLevels()
+    {
+        var creds = new InMemoryCredentialStore();
+        creds.SaveSecret("chatgpt_plan_v1", JsonSerializer.Serialize(new
+        {
+            ClientId = "cid_effort",
+            Subject = "sub_effort",
+            Email = "user@example.test",
+            Access = "tok_test",
+            Refresh = "ref_test",
+            IdToken = "",
+            Scope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+            Expires = DateTimeOffset.UtcNow.AddHours(1)
+        }));
+        string capDir = Path.Combine(Path.GetTempPath(), "kitecue_cap_effort_" + Guid.NewGuid().ToString("N")[..8]);
+        var capStore = new CapabilityStore(capDir);
+
+        var sentEfforts = new List<string?>();
+        var handler = new StubHttpHandler((req, _) =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath.EndsWith("/models"))
+            {
+                string modelsJson = """
+                    {"models":[{"slug":"test-effort-model","display_name":"Test Effort","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}
+                    """;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(modelsJson, Encoding.UTF8, "application/json") });
+            }
+
+            using var parsed = JsonDocument.Parse(req.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            string? eff = parsed.RootElement.TryGetProperty("reasoning", out var rEl) && rEl.TryGetProperty("effort", out var eEl)
+                ? eEl.GetString() : null;
+            sentEfforts.Add(eff);
+
+            if (eff == "none")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("""{"error":{"message":"Unsupported value: 'none' is not supported for reasoning.effort."}}""")
+                });
+            }
+
+            string okSse =
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n" +
+                "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"test-effort-model\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}\n\n";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new FragmentedStreamContent(okSse, 16) });
+        });
+
+        var plan = new ChatGptPlan(creds, capStore, new FakeClock(), customHandler: handler);
+        var models = await plan.ModelsAsync(TestContext.Current.CancellationToken);
+        Assert.Single(models);
+        Assert.Equal(["low", "medium", "high"], models[0].SupportedReasoningEfforts);
+
+        // Auto resolves to "low" before probe succeeds
+        Assert.Equal("low", plan.ResolveEffectiveEffort("test-effort-model", "Auto"));
+
+        // Explicit "none" -> rejected 400 -> automatically retries once with "low" and remembers rejection!
+        var req = new ProviderTurnRequest("test-effort-model", "sys", [new ProviderMessage("user", "hi")], ReasoningEffort: "none");
+        var evs = new List<ProviderStreamEvent>();
+        await foreach (var ev in plan.StreamTurnAsync(req, TestContext.Current.CancellationToken)) evs.Add(ev);
+
+        Assert.Equal(["none", "low"], sentEfforts);
+        Assert.Contains(evs, e => e.Kind == "text" && e.TextDelta == "OK");
+        Assert.Equal(false, plan.GetCachedEffortNoneSupport("test-effort-model"));
+
+        // Next call with "none" skips the rejected value and immediately sends "low"
+        sentEfforts.Clear();
+        await foreach (var _ in plan.StreamTurnAsync(req, TestContext.Current.CancellationToken)) { }
+        Assert.Equal(["low"], sentEfforts);
     }
 
     [Fact]

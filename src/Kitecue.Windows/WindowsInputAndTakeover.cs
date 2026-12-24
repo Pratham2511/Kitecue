@@ -272,34 +272,74 @@ public sealed class WindowsInputController : IInput
         return Task.FromResult(sent == inputs.Length);
     }
 
-    public async Task<bool> DragAndDropAsync(PointD fromPx, PointD toPx, CancellationToken cancellationToken)
+    public Task<bool> DragAndDropAsync(PointD fromPx, PointD toPx, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested || Win32Native.IsSecureDesktopOrLocked())
-            return false;
-        var (fx, fy) = ToAbsolute(fromPx);
-        var (tx, ty) = ToAbsolute(toPx);
-        int sz = Marshal.SizeOf<Win32Native.INPUT>();
-
-        var down = new Win32Native.INPUT[]
+        var hwnd=Win32Native.GetForegroundWindow();
+        int size=Marshal.SizeOf<Win32Native.INPUT>();
+        bool Send(uint flags, PointD p)
         {
-            new() { type = Win32Native.INPUT_MOUSE, U = new Win32Native.INPUTUNION { mi = new Win32Native.MOUSEINPUT { dx = fx, dy = fy, dwFlags = Win32Native.MOUSEEVENTF_MOVE | Win32Native.MOUSEEVENTF_ABSOLUTE | Win32Native.MOUSEEVENTF_VIRTUALDESK, dwExtraInfo = KitecueExtraInfo } } },
-            new() { type = Win32Native.INPUT_MOUSE, U = new Win32Native.INPUTUNION { mi = new Win32Native.MOUSEINPUT { dwFlags = Win32Native.MOUSEEVENTF_LEFTDOWN, dwExtraInfo = KitecueExtraInfo } } }
-        };
-        lock (_ownedLock) _ownedLeftButtonDown = true;
-        if (Win32Native.SendInput(2, down, sz) != 2) { ReleaseAllOwnedInput(); return false; }
-
-        await Task.Delay(70, cancellationToken).ConfigureAwait(false);
-        var moveAndUp = new Win32Native.INPUT[]
+            var (x,y)=ToAbsolute(p);
+            Win32Native.INPUT[] batch=[new() { type=Win32Native.INPUT_MOUSE,
+                U = new Win32Native.INPUTUNION { mi = new Win32Native.MOUSEINPUT {
+                    dx=x, dy=y, dwFlags=flags, dwExtraInfo=KitecueExtraInfo } } }];
+            return Win32Native.SendInput(1,batch,size)==1;
+        }
+        bool Move(PointD p) => Send(Win32Native.MOUSEEVENTF_MOVE | Win32Native.MOUSEEVENTF_ABSOLUTE |
+            Win32Native.MOUSEEVENTF_VIRTUALDESK,p);
+        bool Active() => hwnd!=0 && hwnd==Win32Native.GetForegroundWindow() && !Win32Native.IsSecureDesktopOrLocked();
+        bool Press()
         {
-            new() { type = Win32Native.INPUT_MOUSE, U = new Win32Native.INPUTUNION { mi = new Win32Native.MOUSEINPUT { dx = tx, dy = ty, dwFlags = Win32Native.MOUSEEVENTF_MOVE | Win32Native.MOUSEEVENTF_ABSOLUTE | Win32Native.MOUSEEVENTF_VIRTUALDESK, dwExtraInfo = KitecueExtraInfo } } },
-            new() { type = Win32Native.INPUT_MOUSE, U = new Win32Native.INPUTUNION { mi = new Win32Native.MOUSEINPUT { dwFlags = Win32Native.MOUSEEVENTF_LEFTUP, dwExtraInfo = KitecueExtraInfo } } }
-        };
-        uint sent = Win32Native.SendInput(2, moveAndUp, sz);
-        lock (_ownedLock) _ownedLeftButtonDown = false;
-        return sent == 2;
+            lock(_ownedLock)
+            {
+                if (!Active() || cancellationToken.IsCancellationRequested || _ownedLeftButtonDown) return false;
+                return _ownedLeftButtonDown=Send(Win32Native.MOUSEEVENTF_LEFTDOWN,fromPx);
+            }
+        }
+        bool Release()
+        {
+            lock(_ownedLock)
+            {
+                if (!_ownedLeftButtonDown || !Send(Win32Native.MOUSEEVENTF_LEFTUP,toPx)) return false;
+                _ownedLeftButtonDown=false;
+                return true;
+            }
+        }
+        return TraceDragAsync(fromPx,toPx,Active,Move,Press,Release,cancellationToken);
+    }
+
+    internal static async Task<bool> TraceDragAsync(PointD from, PointD to, Func<bool> active,
+        Func<PointD,bool> move, Func<bool> press, Func<bool> release, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (!active() || !move(from)) return false;
+        await Task.Delay(35,ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+        if (!active() || !press()) return false;
+        bool released=false;
+        try
+        {
+            await Task.Delay(50,ct).ConfigureAwait(false);
+            // Let the target process pointer crossings and drag-enter before button-up.
+            for(int i=1;i<=12;i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                double t=i/12.0;
+                if (!active() || !move(new PointD(from.X+(to.X-from.X)*t,from.Y+(to.Y-from.Y)*t))) return false;
+                await Task.Delay(i==12?55:14,ct).ConfigureAwait(false);
+            }
+            ct.ThrowIfCancellationRequested();
+            if (!active()) return false;
+            released=release();
+            return released;
+        }
+        finally { if (!released) release(); }
     }
 
     public Task<bool> MouseScrollAsync(PointD screenPx, int wheelDelta, CancellationToken cancellationToken)
+        => Wheel(screenPx,wheelDelta,false,cancellationToken);
+    public Task<bool> HorizontalScrollAsync(PointD screenPx, int wheelDelta, CancellationToken cancellationToken)
+        => Wheel(screenPx,wheelDelta,true,cancellationToken);
+    private static Task<bool> Wheel(PointD screenPx,int wheelDelta,bool horizontal,CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested || Win32Native.IsSecureDesktopOrLocked())
             return Task.FromResult(false);
@@ -307,7 +347,7 @@ public sealed class WindowsInputController : IInput
         var inputs = new Win32Native.INPUT[]
         {
             new() { type = Win32Native.INPUT_MOUSE, U = new Win32Native.INPUTUNION { mi = new Win32Native.MOUSEINPUT { dx = absX, dy = absY, dwFlags = Win32Native.MOUSEEVENTF_MOVE | Win32Native.MOUSEEVENTF_ABSOLUTE | Win32Native.MOUSEEVENTF_VIRTUALDESK, dwExtraInfo = KitecueExtraInfo } } },
-            new() { type = Win32Native.INPUT_MOUSE, U = new Win32Native.INPUTUNION { mi = new Win32Native.MOUSEINPUT { mouseData = unchecked((uint)wheelDelta), dwFlags = Win32Native.MOUSEEVENTF_WHEEL, dwExtraInfo = KitecueExtraInfo } } }
+            new() { type = Win32Native.INPUT_MOUSE, U = new Win32Native.INPUTUNION { mi = new Win32Native.MOUSEINPUT { mouseData = unchecked((uint)wheelDelta), dwFlags = horizontal ? 0x1000u : Win32Native.MOUSEEVENTF_WHEEL, dwExtraInfo = KitecueExtraInfo } } }
         };
         uint sent = Win32Native.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Win32Native.INPUT>());
         return Task.FromResult(sent == inputs.Length);

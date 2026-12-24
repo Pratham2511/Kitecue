@@ -147,6 +147,81 @@ public sealed class MediaAndEdlTests
         }
     }
 
+    [Fact]
+    public async Task VideoTrimmer_TrimsAccuratelyWithoutOverwriting_VerifiesDuration_AndRejectsInvalidInputs()
+    {
+        var inst = KdenliveLocator.Discover(probeVersion: false);
+        Assert.NotNull(inst);
+        string srcFixture = Path.Combine(FindRepoRoot(), ".work", "fixtures", "seed1", "practice-seed1.mp4");
+        Assert.True(File.Exists(srcFixture), $"Missing fixture {srcFixture}");
+
+        string tmpDir = Path.Combine(Path.GetTempPath(), "kitecue_trim_test_" + Guid.NewGuid().ToString("N")[..8]);
+        string dirA = Path.Combine(tmpDir, "Videos");
+        string dirB = Path.Combine(tmpDir, "Downloads");
+        Directory.CreateDirectory(dirA);
+        Directory.CreateDirectory(dirB);
+        try
+        {
+            string copyA = Path.Combine(dirA, "clip-alpha.mp4");
+            File.Copy(srcFixture, copyA);
+            byte[] beforeBytes = File.ReadAllBytes(copyA);
+
+            // 1. Real FFmpeg trim using bare filename found uniquely in search dirs
+            var ok = await VideoTrimmer.TrimAsync(
+                inst!.FfmpegExe, inst.FfprobeExe,
+                "clip-alpha.mp4", "2", "5.5",
+                timeoutMs: 120_000,
+                ct: TestContext.Current.CancellationToken,
+                searchDirectories: [dirA, dirB]);
+
+            Assert.True(ok.Succeeded, ok.Message);
+            Assert.True(ok.Verified, ok.Message);
+            Assert.False(ok.NeedsClarification);
+            Assert.NotNull(ok.OutputPath);
+            Assert.NotEqual(copyA, ok.OutputPath);
+            Assert.StartsWith(Path.Combine(dirA, "clip-alpha-trimmed-"), ok.OutputPath);
+            Assert.EndsWith(".mp4", ok.OutputPath);
+            Assert.True(File.Exists(ok.OutputPath));
+            Assert.InRange(Math.Abs(ok.ActualDurationSec - 3.5), 0.0, 0.5);
+            // Source was NEVER overwritten
+            Assert.Equal(beforeBytes, File.ReadAllBytes(copyA));
+
+            // 2. Ambiguous bare filename in two search dirs -> NeedsClarification
+            File.Copy(srcFixture, Path.Combine(dirB, "clip-alpha.mp4"));
+            var ambig = await VideoTrimmer.TrimAsync(
+                inst.FfmpegExe, inst.FfprobeExe,
+                "clip-alpha.mp4", "0", "2",
+                timeoutMs: 30_000,
+                ct: TestContext.Current.CancellationToken,
+                searchDirectories: [dirA, dirB]);
+            Assert.False(ambig.Succeeded);
+            Assert.True(ambig.NeedsClarification);
+
+            // 3. Non-video extension rejected
+            string txtFile = Path.Combine(dirA, "notes.txt");
+            File.WriteAllText(txtFile, "not a video");
+            var badExt = await VideoTrimmer.TrimAsync(
+                inst.FfmpegExe, inst.FfprobeExe,
+                txtFile, "0", "2",
+                timeoutMs: 30_000,
+                ct: TestContext.Current.CancellationToken);
+            Assert.False(badExt.Succeeded);
+            Assert.False(badExt.NeedsClarification);
+
+            // 4. Invalid times (end <= start) rejected
+            var badTime = await VideoTrimmer.TrimAsync(
+                inst.FfmpegExe, inst.FfprobeExe,
+                copyA, "5", "2",
+                timeoutMs: 30_000,
+                ct: TestContext.Current.CancellationToken);
+            Assert.False(badTime.Succeeded);
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, true); } catch { }
+        }
+    }
+
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
