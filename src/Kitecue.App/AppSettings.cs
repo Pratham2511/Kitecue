@@ -28,7 +28,7 @@ public sealed class KitecueSettings
     public string MantleRegion { get; set; } = "us-east-1";
     public string MantleModelId { get; set; } = "";
     public string MantleRouteOverride { get; set; } = "";
-    public string ModelReasoningEffort { get; set; } = "balanced";
+    public string ModelReasoningEffort { get; set; } = "Auto";
     public PointerSpeed PointerSpeed { get; set; } = PointerSpeed.Balanced;
     public bool SessionRoutineAllowed { get; set; }
     public SessionPermissionMode PermissionMode { get; set; } = SessionPermissionMode.SelectedApps;
@@ -92,6 +92,12 @@ public static class SettingsStore
                         s.ListeningMode = "ContinuousEchoGated";
                         s.SpeakReplies = false;
                         s.VoiceSettingsVersion = 5;
+                    }
+                    if (string.IsNullOrWhiteSpace(s.ModelReasoningEffort) ||
+                        s.ModelReasoningEffort.Equals("balanced", StringComparison.OrdinalIgnoreCase) ||
+                        s.ModelReasoningEffort.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                    {
+                        s.ModelReasoningEffort = "Auto";
                     }
                     if (s.PermissionMode == SessionPermissionMode.AllowRoutineAcrossApps)
                         s.PermissionMode = SessionPermissionMode.SelectedApps;

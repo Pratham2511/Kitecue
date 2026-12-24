@@ -366,6 +366,76 @@ public sealed class DesktopAgentTests
         Assert.Contains("""{"screen":"unchanged"}""", toolMsg.Text);
     }
 
+    [Fact]
+    public async Task Orchestrator_EffortNoneAddsPromptGuidance_EscalatesOnceOnTwoFailures_AndFallbackRetriesOnRejection()
+    {
+        var clock = new FakeClock();
+        var win = new WindowIdentity(55, 500, clock.UtcNow, "TestApp", "Test Window", new RectD(0, 0, 600, 400), true, false);
+        using var uia = new StubUia(win);
+        var reducer = new SessionReducer(clock);
+        var policy = new AuthorityPolicy();
+        policy.SetPermissionMode(SessionPermissionMode.AllowRoutineAcrossApps);
+        var observer = new DesktopObservationService(uia, null, new StubOverlay(), reducer);
+        var orchestrator = new DesktopAgentOrchestrator(
+            uia, new StubInput(), new StubLauncher(win), new StubOverlay(), observer, policy, reducer,
+            new AgentConversationMemory(), new InterruptionController(),
+            () => [new MonitorInfo("M1", new RectD(0, 0, 1920, 1080), new RectD(0, 0, 1920, 1040), 96, 96, true)],
+            clock);
+        var caps = new ModelCapabilityProfile("stub", "m",
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.Unavailable,
+            CapabilityStatus.VerifiedForRole, "text+tools");
+
+        // Part 1: effort="none" adds confirmation sentence, escalates once to "low" after 2 failures (never further!)
+        var seenEfforts = new List<string?>();
+        var seenPrompts = new List<string>();
+        int turn = 0;
+        var provider = new ScriptedTurnProvider(req =>
+        {
+            turn++;
+            seenEfforts.Add(req.ReasoningEffort);
+            seenPrompts.Add(req.SystemPrompt);
+            return turn switch
+            {
+                1 => [new ProviderStreamEvent("tool_call", ToolCallId: "f1", ToolName: "click_element", ToolArgumentsJson: "{\"element_id\":\"e404\"}"), new ProviderStreamEvent("done")],
+                2 => [new ProviderStreamEvent("tool_call", ToolCallId: "f2", ToolName: "click_element", ToolArgumentsJson: "{\"element_id\":\"e405\"}"), new ProviderStreamEvent("done")],
+                3 => [new ProviderStreamEvent("tool_call", ToolCallId: "f3", ToolName: "click_element", ToolArgumentsJson: "{\"element_id\":\"e406\"}"), new ProviderStreamEvent("done")],
+                _ => [new ProviderStreamEvent("text", TextDelta: "Stopped"), new ProviderStreamEvent("done")]
+            };
+        });
+
+        var res = await orchestrator.RunTaskAsync(provider, "m", caps, "Click missing button",
+            budget: new DesktopAgentBudget(10, 10, 15),
+            externalCt: TestContext.Current.CancellationToken,
+            reasoningEffort: "none");
+
+        Assert.Equal(["none", "none", "low", "low"], seenEfforts);
+        Assert.Contains("Before each action, check the latest screen data and confirm the target is the one the user asked for. If unsure, inspect again or ask.", seenPrompts[0]);
+        Assert.DoesNotContain("Before each action, check the latest screen data", seenPrompts[2]);
+        Assert.Equal("low", res.Metrics.EffectiveEffort);
+
+        // Part 2: unsupported_effort error retries once with low and invokes OnEffortRejected
+        string? rejectedModel = null;
+        orchestrator.OnEffortRejected = (m, _) => rejectedModel = m;
+        var fallbackEfforts = new List<string?>();
+        var rejectProvider = new ScriptedTurnProvider(req =>
+        {
+            fallbackEfforts.Add(req.ReasoningEffort);
+            if (req.ReasoningEffort == "none")
+                return [new ProviderStreamEvent("error", ErrorCode: "unsupported_effort", ErrorMessage: "effort none rejected")];
+            return [new ProviderStreamEvent("text", TextDelta: "4"), new ProviderStreamEvent("done")];
+        });
+
+        var res2 = await orchestrator.RunTaskAsync(rejectProvider, "m-no-none", caps, "What is 2 + 2?",
+            externalCt: TestContext.Current.CancellationToken,
+            reasoningEffort: "none");
+
+        Assert.True(res2.Succeeded);
+        Assert.Equal(["none", "low"], fallbackEfforts);
+        Assert.Equal("m-no-none", rejectedModel);
+    }
+
     private sealed class ScriptedTurnProvider(Func<ProviderTurnRequest, IEnumerable<ProviderStreamEvent>> handler) : IModelProvider
     {
         public string ProviderId => "stub";

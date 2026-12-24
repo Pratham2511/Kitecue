@@ -180,7 +180,8 @@ public sealed record PausedTaskState(
     int ActionsExecutedSoFar,
     int RequestsUsedSoFar,
     WindowIdentity? TargetWindow,
-    string PauseReason);
+    string PauseReason,
+    string? ReasoningEffort = null);
 
 public sealed record AgentTurnMetrics(
     double ObserveMs,
@@ -192,7 +193,8 @@ public sealed record AgentTurnMetrics(
     int ProviderRequests,
     int PromptTokens,
     int CompletionTokens,
-    int CachedTokens = 0);
+    int CachedTokens = 0,
+    string? EffectiveEffort = null);
 
 public sealed record DesktopAgentBudget(
     int MaxActionsPerTask = 20,
@@ -282,6 +284,7 @@ public sealed partial class DesktopAgentOrchestrator
     public PointerSpeed PointerSpeed { get; set; } = PointerSpeed.Balanced;
     public Func<ConfirmationRequest, CancellationToken, Task<bool>>? ConfirmationHandler { get; set; }
     public Func<string, string?, bool, CancellationToken, Task<WindowIdentity?>>? CustomAppLauncher { get; set; }
+    public Action<string, string>? OnEffortRejected { get; set; }
 
     public static AssistantMode InferMode(string userText, AssistantMode? manualOverride)
     {
@@ -349,7 +352,8 @@ public sealed partial class DesktopAgentOrchestrator
         ModelCapabilityProfile capabilities,
         DesktopAgentBudget? budget = null,
         string? additionalInstruction = null,
-        CancellationToken externalCt = default)
+        CancellationToken externalCt = default,
+        string? reasoningEffort = null)
     {
         var paused = _pausedState;
         if (paused is null)
@@ -375,7 +379,7 @@ public sealed partial class DesktopAgentOrchestrator
             provider, modelId, capabilities, paused.OriginalRequest, paused.Mode,
             budget ?? new DesktopAgentBudget(), transcript,
             paused.ActionsExecutedSoFar, paused.RequestsUsedSoFar,
-            paused.TargetWindow, externalCt);
+            paused.TargetWindow, reasoningEffort ?? paused.ReasoningEffort, externalCt);
     }
 
     public void ClearPausedTask() => _pausedState = null;
@@ -388,7 +392,8 @@ public sealed partial class DesktopAgentOrchestrator
         string userRequest,
         AssistantMode? manualModeOverride = null,
         DesktopAgentBudget? budget = null,
-        CancellationToken externalCt = default)
+        CancellationToken externalCt = default,
+        string? reasoningEffort = null)
     {
         var mode = InferMode(userRequest, manualModeOverride);
         _pausedState = null;
@@ -410,7 +415,8 @@ public sealed partial class DesktopAgentOrchestrator
             provider, modelId, capabilities, userRequest, mode,
             budget ?? new DesktopAgentBudget(), messages,
             actionsAlreadyDone: 0, requestsAlreadyDone: 0,
-            initialTarget: mode == AssistantMode.Ask ? null : _memory.LastActiveWindow, externalCt).ConfigureAwait(false);
+            initialTarget: mode == AssistantMode.Ask ? null : _memory.LastActiveWindow,
+            reasoningEffort, externalCt).ConfigureAwait(false);
     }
 
     private async Task<DesktopAgentResult> RunInternalAsync(
@@ -424,6 +430,7 @@ public sealed partial class DesktopAgentOrchestrator
         int actionsAlreadyDone,
         int requestsAlreadyDone,
         WindowIdentity? initialTarget,
+        string? reasoningEffort,
         CancellationToken externalCt)
     {
         var totalSw = Stopwatch.StartNew();
@@ -431,6 +438,10 @@ public sealed partial class DesktopAgentOrchestrator
         int actionsDone = actionsAlreadyDone;
         int requestsUsed = requestsAlreadyDone;
         int promptTokens = 0, completionTokens = 0, cachedTokens = 0;
+        string? activeEffort = NormalizeEffort(reasoningEffort);
+        bool effortEscalated = false;
+        bool effortFallbackUsed = false;
+        int totalToolFailures = 0;
 
         var (gen, turnToken) = _interruption.BeginTurn();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(turnToken, externalCt);
@@ -509,9 +520,12 @@ public sealed partial class DesktopAgentOrchestrator
                     "place_note"=>PlaceNote!=null,
                     _=>true
                 }).ToArray();
-            string systemPrompt = BuildSystemPrompt(mode, capabilities.CanUseVision, useTools);
+            string baseSystemPrompt = BuildSystemPrompt(mode, capabilities.CanUseVision, useTools);
             if(TimelineInfo!=null && EditTimeline!=null)
-                systemPrompt+=$"\nAn editable Kdenlive project is attached ({TimelineInfo}). Only for requested edits, use edit_timeline to create a new draft. Do not infer shot contents from timing. For recolor use exact existing title text. Ask if missing details. Never render without a request.";
+                baseSystemPrompt+=$"\nAn editable Kdenlive project is attached ({TimelineInfo}). Only for requested edits, use edit_timeline to create a new draft. Do not infer shot contents from timing. For recolor use exact existing title text. Ask if missing details. Never render without a request.";
+            string EffectiveSystemPrompt() => activeEffort == "none"
+                ? baseSystemPrompt + "\nBefore each action, check the latest screen data and confirm the target is the one the user asked for. If unsure, inspect again or ask."
+                : baseSystemPrompt;
             if(useTools && CurrentChart is { LocalData: false } previous && messages.Count>0 && messages[^1].Role=="user")
                 messages[^1]=messages[^1] with {Text=messages[^1].Text+"\nPreviously displayed figure (data only): "+DesktopObservationService.WrapUntrustedObservation(JsonSerializer.Serialize(previous))};
 
@@ -545,10 +559,11 @@ public sealed partial class DesktopAgentOrchestrator
                 EmitStatus(DesktopAgentState.Thinking, $"Thinking ({modelId})…", activeTarget?.Title);
                 var req = new ProviderTurnRequest(
                     ModelId: modelId,
-                    SystemPrompt: systemPrompt,
+                    SystemPrompt: EffectiveSystemPrompt(),
                     Messages: messages,
                     Tools: offeredTools,
-                    MaxTokens: mode == AssistantMode.Ask ? 700 : 2400);
+                    MaxTokens: mode == AssistantMode.Ask ? 700 : 2400,
+                    ReasoningEffort: activeEffort);
 
                 requestsUsed++;
                 var textBuf = new StringBuilder();
@@ -587,14 +602,21 @@ public sealed partial class DesktopAgentOrchestrator
 
                 // Discard late provider output if generation changed / user stopped / paused
                 if (!_interruption.IsCurrent(gen) || ct.IsCancellationRequested)
-                    return BuildInterruptedResult(originalRequest, mode, messages, actionsDone, requestsUsed, activeTarget, observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, promptTokens, completionTokens, cachedTokens);
+                    return BuildInterruptedResult(originalRequest, mode, messages, actionsDone, requestsUsed, activeTarget, observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, promptTokens, completionTokens, cachedTokens, activeEffort);
 
                 if (streamErrMsg is not null)
                 {
+                    if (streamErrCode == "unsupported_effort" && activeEffort == "none" && !effortFallbackUsed)
+                    {
+                        effortFallbackUsed = true;
+                        activeEffort = "low";
+                        OnEffortRejected?.Invoke(modelId, "none");
+                        continue;
+                    }
                     string friendly = FormatProviderError(streamErrCode, streamErrMsg);
                     EmitStatus(DesktopAgentState.Error, friendly, activeTarget?.Title);
                     return new DesktopAgentResult(false, false, false, false, false, friendly, DesktopAgentState.Error,
-                        new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens),
+                        new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens, activeEffort),
                         activeTarget?.Title);
                 }
 
@@ -619,7 +641,7 @@ public sealed partial class DesktopAgentOrchestrator
                         WaitingForUser: false,
                         Reply: reply,
                         FinalState: complete() ? DesktopAgentState.Done : DesktopAgentState.Error,
-                        Metrics: new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens),
+                        Metrics: new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens, activeEffort),
                         TargetWindowTitle: activeTarget?.Title);
                 }
 
@@ -630,7 +652,7 @@ public sealed partial class DesktopAgentOrchestrator
                 foreach (var call in toolCalls)
                 {
                     if (!_interruption.IsCurrent(gen) || ct.IsCancellationRequested)
-                        return BuildInterruptedResult(originalRequest, mode, messages, actionsDone, requestsUsed, activeTarget, observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, promptTokens, completionTokens, cachedTokens);
+                        return BuildInterruptedResult(originalRequest, mode, messages, actionsDone, requestsUsed, activeTarget, observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, promptTokens, completionTokens, cachedTokens, activeEffort);
 
                     if(offeredTools==null || !offeredTools.Any(t=>t.Name==call.Name))
                     {
@@ -710,10 +732,11 @@ public sealed partial class DesktopAgentOrchestrator
                         verifyMs += verSw.Elapsed.TotalMilliseconds;
                     }
 
-                    // Repeated identical failure guard
+                    // Repeated identical failure guard + one-time effort escalation
                     string failSig = !outcome.Executed ? $"{call.Name}:{call.ArgumentsJson}:{outcome.Message}" : "";
                     if (!outcome.Executed && !outcome.FinishTask && !outcome.PauseTask)
                     {
+                        totalToolFailures++;
                         if (failSig == lastFailedSig) consecutiveIdenticalFailures++;
                         else { lastFailedSig = failSig; consecutiveIdenticalFailures = 1; }
                     }
@@ -721,6 +744,16 @@ public sealed partial class DesktopAgentOrchestrator
                     {
                         lastFailedSig = null;
                         consecutiveIdenticalFailures = 0;
+                    }
+
+                    if (!effortEscalated && (totalToolFailures >= 2 || consecutiveUnchangedMutations >= 2))
+                    {
+                        string? raised = EscalateEffortOnce(activeEffort);
+                        if (raised is not null)
+                        {
+                            activeEffort = raised;
+                            effortEscalated = true;
+                        }
                     }
 
                     // Finish task tool
@@ -739,14 +772,14 @@ public sealed partial class DesktopAgentOrchestrator
                             WaitingForUser: false,
                             Reply: finalReply,
                             FinalState: complete() ? DesktopAgentState.Done : DesktopAgentState.Error,
-                            Metrics: new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens),
+                            Metrics: new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens, activeEffort),
                             TargetWindowTitle: activeTarget?.Title);
                     }
 
                     // Clarification or blocked confirmation -> pause cleanly and wait for user
                     if (outcome.PauseTask)
                     {
-                        _pausedState = new PausedTaskState(originalRequest, mode, new List<ProviderMessage>(messages), actionsDone, requestsUsed, activeTarget, outcome.Message);
+                        _pausedState = new PausedTaskState(originalRequest, mode, new List<ProviderMessage>(messages), actionsDone, requestsUsed, activeTarget, outcome.Message, activeEffort);
                         _observer.ClearSharingIndicator();
                         EmitStatus(DesktopAgentState.WaitingForUser, outcome.Message, activeTarget?.Title);
                         return new DesktopAgentResult(
@@ -757,7 +790,7 @@ public sealed partial class DesktopAgentOrchestrator
                             WaitingForUser: true,
                             Reply: outcome.Message,
                             FinalState: DesktopAgentState.WaitingForUser,
-                            Metrics: new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens),
+                            Metrics: new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens, activeEffort),
                             TargetWindowTitle: activeTarget?.Title);
                     }
 
@@ -786,7 +819,7 @@ public sealed partial class DesktopAgentOrchestrator
                         _observer.ClearSharingIndicator();
                         EmitStatus(DesktopAgentState.Error, stopReason, activeTarget?.Title);
                         return new DesktopAgentResult(false, false, false, false, false, stopReason, DesktopAgentState.Error,
-                            new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens),
+                            new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens, activeEffort),
                             activeTarget?.Title);
                     }
                 }
@@ -794,7 +827,7 @@ public sealed partial class DesktopAgentOrchestrator
         }
         catch (OperationCanceledException)
         {
-            return BuildInterruptedResult(originalRequest, mode, messages, actionsDone, requestsUsed, activeTarget, observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, promptTokens, completionTokens, cachedTokens);
+            return BuildInterruptedResult(originalRequest, mode, messages, actionsDone, requestsUsed, activeTarget, observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, promptTokens, completionTokens, cachedTokens, activeEffort);
         }
         catch (Exception ex)
         {
@@ -803,16 +836,34 @@ public sealed partial class DesktopAgentOrchestrator
             Debug.WriteLine(ex.GetType().Name + " " + ex.StackTrace);
             EmitStatus(DesktopAgentState.Error, err, activeTarget?.Title);
             return new DesktopAgentResult(false, false, false, false, false, err, DesktopAgentState.Error,
-                new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens),
+                new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalSw.Elapsed.TotalMilliseconds, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens, activeEffort),
                 activeTarget?.Title);
         }
     }
+
+    internal static string? NormalizeEffort(string? effort) =>
+        effort?.Trim().ToLowerInvariant() switch
+        {
+            "none" => "none",
+            "low" => "low",
+            "medium" => "medium",
+            "high" => "high",
+            _ => null
+        };
+
+    internal static string? EscalateEffortOnce(string? currentEffort) =>
+        currentEffort switch
+        {
+            "none" => "low",
+            "low" => "medium",
+            _ => null
+        };
 
     private DesktopAgentResult BuildInterruptedResult(
         string originalRequest, AssistantMode mode, List<ProviderMessage> messages,
         int actionsDone, int requestsUsed, WindowIdentity? activeTarget,
         double observeMs, double modelMs, double executeMs, double verifyMs, double totalMs,
-        int promptTokens, int completionTokens, int cachedTokens)
+        int promptTokens, int completionTokens, int cachedTokens, string? activeEffort = null)
     {
         _input.ReleaseAllOwnedInput();
         _observer.ClearSharingIndicator();
@@ -820,12 +871,12 @@ public sealed partial class DesktopAgentOrchestrator
         if (_interruption.IsPaused)
         {
             string reason = _interruption.PauseReason ?? "Paused by user.";
-            _pausedState = new PausedTaskState(originalRequest, mode, new List<ProviderMessage>(messages), actionsDone, requestsUsed, activeTarget, reason);
+            _pausedState = new PausedTaskState(originalRequest, mode, new List<ProviderMessage>(messages), actionsDone, requestsUsed, activeTarget, reason, activeEffort);
             EmitStatus(DesktopAgentState.Paused, reason, activeTarget?.Title);
             return new DesktopAgentResult(false, false, Paused: true, Cancelled: false, WaitingForUser: true,
                 $"{reason} Say “Continue” when you want me to resume.",
                 DesktopAgentState.Paused,
-                new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalMs, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens),
+                new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalMs, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens, activeEffort),
                 activeTarget?.Title);
         }
 
@@ -833,7 +884,7 @@ public sealed partial class DesktopAgentOrchestrator
         EmitStatus(DesktopAgentState.Ready, stopMsg, activeTarget?.Title);
         return new DesktopAgentResult(false, false, Paused: false, Cancelled: true, WaitingForUser: false,
             stopMsg, DesktopAgentState.Ready,
-            new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalMs, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens),
+            new AgentTurnMetrics(observeMs, modelMs, executeMs, verifyMs, totalMs, actionsDone, requestsUsed, promptTokens, completionTokens, cachedTokens, activeEffort),
             activeTarget?.Title);
     }
 

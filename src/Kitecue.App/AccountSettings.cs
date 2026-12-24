@@ -29,9 +29,16 @@ public sealed partial class SettingsWindow
 
         var status = Label(service.Status);
         panel.Children.Add(Label("ChatGPT reasoning effort"));
-        var level = new System.Windows.Controls.ComboBox { ItemsSource = new[] { "Provider default", "low", "medium", "high" }, Padding = new Thickness(6) };
-        level.SelectedIndex = _settings.ModelReasoningEffort switch { "low" => 1, "medium" => 2, "high" => 3, _ => 0 };
-        level.SelectionChanged += (_, _) => _settings.ModelReasoningEffort = level.SelectedIndex == 0 ? "balanced" : level.SelectedItem?.ToString() ?? "balanced";
+        var level = new System.Windows.Controls.ComboBox { ItemsSource = new[] { "Auto", "none", "low", "medium", "high" }, Padding = new Thickness(6) };
+        level.SelectedIndex = (string.IsNullOrWhiteSpace(_settings.ModelReasoningEffort) ? "Auto" : _settings.ModelReasoningEffort).ToLowerInvariant() switch
+        {
+            "none" => 1,
+            "low" => 2,
+            "medium" => 3,
+            "high" => 4,
+            _ => 0
+        };
+        level.SelectionChanged += (_, _) => _settings.ModelReasoningEffort = level.SelectedItem?.ToString() ?? "Auto";
         panel.Children.Add(level);
         var connect = Btn("Continue with ChatGPT");
         var refresh = Btn("Refresh models");
@@ -99,10 +106,11 @@ public sealed partial class SettingsWindow
                 if (action == test)
                 {
                     if (Current().Length == 0) { status.Text = "Connect and select a model first."; return; }
-                    status.Text = "Probing Chat, Multi-turn Tools, and Vision on ChatGPT…";
+                    status.Text = "Probing Chat, Multi-turn Tools, Vision, and reasoning effort on ChatGPT…";
                     var profile = await _capResolver.ProbeAllAsync(service, Current(), includeVisionProbe: true, ct);
+                    var (noneOk, _) = await service.ProbeReasoningNoneAsync(Current(), ct);
                     UpdateBadgeBar(badges, profile);
-                    status.Text = profile.Summary;
+                    status.Text = $"{profile.Summary} (Effort none: {(noneOk ? "supported" : "uses low")})";
                     return;
                 }
                 if (action == connect || action == change)

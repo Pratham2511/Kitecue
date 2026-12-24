@@ -217,7 +217,8 @@ public sealed record ProviderModelInfo(
     IReadOnlyList<string> OutputModalities,
     IReadOnlyList<string> SupportedParameters,
     decimal? PromptPricePerMillion = null,
-    decimal? CompletionPricePerMillion = null);
+    decimal? CompletionPricePerMillion = null,
+    IReadOnlyList<string>? SupportedReasoningEfforts = null);
 
 public enum CapabilityStatus
 {
@@ -262,7 +263,8 @@ public sealed record ProviderTurnRequest(
     string? RouteOverride = null,
     bool RequireParameters = true,
     int MaxTokens = 1024,
-    string? DataCollectionPolicy = null);
+    string? DataCollectionPolicy = null,
+    string? ReasoningEffort = null);
 
 public sealed record ProviderToolCallItem(
     string CallId,

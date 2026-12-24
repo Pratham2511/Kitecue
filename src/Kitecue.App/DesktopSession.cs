@@ -423,6 +423,7 @@ public partial class App
         ModelCapabilityProfile profile;
         string modelId;
 
+        string? requestedEffort = null;
         if (TestProviderOverride is not null)
         {
             provider = TestProviderOverride;
@@ -452,8 +453,19 @@ public partial class App
             modelId = sel.ModelId;
             profile = adapter.Resolver.GetCachedProfile(sel.ProviderId, accountHash, region, modelId, endpoint);
 
-            if (provider is ChatGptPlan plan) plan.ReasoningEffort = settings.ModelReasoningEffort;
-
+            if (provider is ChatGptPlan plan)
+            {
+                requestedEffort = plan.ResolveEffectiveEffort(modelId, settings.ModelReasoningEffort);
+                _agent.OnEffortRejected = (m, eff) =>
+                {
+                    if (string.Equals(eff, "none", StringComparison.OrdinalIgnoreCase))
+                        plan.RememberEffortNoneSupport(m, false);
+                };
+            }
+            else
+            {
+                _agent.OnEffortRejected = null;
+            }
         }
 
         var budget = new DesktopAgentBudget(
@@ -462,14 +474,14 @@ public partial class App
             MaxTaskDurationSeconds: Math.Clamp(settings.MaxTaskDurationSeconds, 15, 300));
 
         DesktopAgentResult result = resumePaused
-            ? await _agent.ResumePausedTaskAsync(provider, modelId, profile, budget, userRequest.StartsWith("Continue from ", StringComparison.OrdinalIgnoreCase) ? userRequest[14..] : null, ct)
-            : await _agent.RunTaskAsync(provider, modelId, profile, userRequest, _controlStrip?.ManualModeOverride, budget, ct);
+            ? await _agent.ResumePausedTaskAsync(provider, modelId, profile, budget, userRequest.StartsWith("Continue from ", StringComparison.OrdinalIgnoreCase) ? userRequest[14..] : null, ct, requestedEffort)
+            : await _agent.RunTaskAsync(provider, modelId, profile, userRequest, _controlStrip?.ManualModeOverride, budget, ct, requestedEffort);
 
         if (TestProviderOverride is null)
         {
-            string effortLabel = provider is ChatGptPlan
-                ? (string.IsNullOrWhiteSpace(settings.ModelReasoningEffort) ? "balanced" : settings.ModelReasoningEffort)
-                : "default";
+            string effortLabel = result.Metrics.EffectiveEffort
+                ?? requestedEffort
+                ?? (provider is ChatGptPlan ? (string.IsNullOrWhiteSpace(settings.ModelReasoningEffort) ? "Auto" : settings.ModelReasoningEffort) : "default");
             TaskMetricsLogger.Append(
                 System.IO.Path.Combine(SettingsStore.DataDirectory, "task-metrics.jsonl"),
                 new TaskMetricsEntry(
