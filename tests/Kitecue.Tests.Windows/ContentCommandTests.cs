@@ -55,4 +55,49 @@ public sealed class ContentCommandTests
         foreach(var name in new[]{"write_document","edit_timeline","scroll"})
             Assert.DoesNotContain(DesktopToolRegistry.GetToolsForMode(mode,true),t=>t.Name==name);
     }
+
+    [Fact]
+    public void TaskBudgetDefaultsAndOneTimeUpgrade_PreserveCustomValues_AndUpgradeOldDefaultsOnce()
+    {
+        var fresh = new KitecueSettings();
+        Assert.Equal(40, fresh.MaxActionsPerTask);
+        Assert.Equal(50, fresh.MaxProviderRequestsPerTask);
+        Assert.Equal(300, fresh.MaxTaskDurationSeconds);
+        Assert.Equal("Auto", fresh.ModelReasoningEffort);
+
+        var budget = new DesktopAgentBudget();
+        Assert.Equal(40, budget.MaxActionsPerTask);
+        Assert.Equal(50, budget.MaxProviderRequests);
+        Assert.Equal(300, budget.MaxTaskDurationSeconds);
+
+        // Old saved defaults (20 / 25 / 120 and "balanced") upgrade once
+        var old20 = new KitecueSettings { BudgetDefaultsVersion = 0, MaxActionsPerTask = 20, MaxProviderRequestsPerTask = 25, MaxTaskDurationSeconds = 120, ModelReasoningEffort = "balanced" };
+        Assert.True(SettingsStore.ApplyOneTimeUpgrades(old20, hasBudgetVersionField: false));
+        Assert.Equal(40, old20.MaxActionsPerTask);
+        Assert.Equal(50, old20.MaxProviderRequestsPerTask);
+        Assert.Equal(300, old20.MaxTaskDurationSeconds);
+        Assert.Equal("Auto", old20.ModelReasoningEffort);
+        Assert.Equal(1, old20.BudgetDefaultsVersion);
+
+        // Saved 10 / 25 / 120 upgrades to 40 / 50 / 300
+        var old10 = new KitecueSettings { BudgetDefaultsVersion = 0, MaxActionsPerTask = 10, MaxProviderRequestsPerTask = 25, MaxTaskDurationSeconds = 120 };
+        Assert.True(SettingsStore.ApplyOneTimeUpgrades(old10, hasBudgetVersionField: false));
+        Assert.Equal(40, old10.MaxActionsPerTask);
+
+        // Custom values remain untouched
+        var custom = new KitecueSettings { BudgetDefaultsVersion = 0, MaxActionsPerTask = 15, MaxProviderRequestsPerTask = 30, MaxTaskDurationSeconds = 180 };
+        Assert.True(SettingsStore.ApplyOneTimeUpgrades(custom, hasBudgetVersionField: false));
+        Assert.Equal(15, custom.MaxActionsPerTask);
+        Assert.Equal(30, custom.MaxProviderRequestsPerTask);
+        Assert.Equal(180, custom.MaxTaskDurationSeconds);
+
+        // After version >= 1, manually choosing 20 / 25 / 120 is NOT overwritten again
+        custom.MaxActionsPerTask = 20;
+        custom.MaxProviderRequestsPerTask = 25;
+        custom.MaxTaskDurationSeconds = 120;
+        Assert.False(SettingsStore.ApplyOneTimeUpgrades(custom, hasBudgetVersionField: true));
+        Assert.Equal(20, custom.MaxActionsPerTask);
+        Assert.Equal(25, custom.MaxProviderRequestsPerTask);
+        Assert.Equal(120, custom.MaxTaskDurationSeconds);
+    }
 }

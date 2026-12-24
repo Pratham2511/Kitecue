@@ -197,9 +197,9 @@ public sealed record AgentTurnMetrics(
     string? EffectiveEffort = null);
 
 public sealed record DesktopAgentBudget(
-    int MaxActionsPerTask = 20,
-    int MaxProviderRequests = 25,
-    int MaxTaskDurationSeconds = 120);
+    int MaxActionsPerTask = 40,
+    int MaxProviderRequests = 50,
+    int MaxTaskDurationSeconds = 300);
 
 public sealed record DesktopAgentResult(
     bool Succeeded,

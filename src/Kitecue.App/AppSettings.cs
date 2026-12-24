@@ -7,6 +7,7 @@ namespace Kitecue.App;
 public sealed class KitecueSettings
 {
     public int VoiceSettingsVersion { get; set; }
+    public int BudgetDefaultsVersion { get; set; } = 1;
     public bool SpeakReplies { get; set; }
     public bool SetupCompleted { get; set; }
     public int SetupStepCompleted { get; set; }
@@ -33,9 +34,9 @@ public sealed class KitecueSettings
     public bool SessionRoutineAllowed { get; set; }
     public SessionPermissionMode PermissionMode { get; set; } = SessionPermissionMode.SelectedApps;
     public string AllowedAppsCsv { get; set; } = "Notepad, CalculatorApp, explorer, msedge, chrome, Kitecue";
-    public int MaxActionsPerTask { get; set; } = 20;
-    public int MaxProviderRequestsPerTask { get; set; } = 25;
-    public int MaxTaskDurationSeconds { get; set; } = 120;
+    public int MaxActionsPerTask { get; set; } = 40;
+    public int MaxProviderRequestsPerTask { get; set; } = 50;
+    public int MaxTaskDurationSeconds { get; set; } = 300;
     public int SpeechPauseMs { get; set; } = 1400;
     public string ListeningMode { get; set; } = "ContinuousEchoGated"; // "ClickToTalk", "PushToTalk", "ContinuousEchoGated"
     public string InteractionModeOverride { get; set; } = "Auto"; // "Auto", "Ask", "Show", "Do"
@@ -72,13 +73,46 @@ public static class SettingsStore
     private static bool _routineGrant;
     public static void EndGrant() => _routineGrant = false;
 
+    internal static bool ApplyOneTimeUpgrades(KitecueSettings s, bool hasBudgetVersionField = true)
+    {
+        bool changed = false;
+        if (string.IsNullOrWhiteSpace(s.ModelReasoningEffort) ||
+            s.ModelReasoningEffort.Equals("balanced", StringComparison.OrdinalIgnoreCase) ||
+            s.ModelReasoningEffort.Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            if (s.ModelReasoningEffort != "Auto")
+            {
+                s.ModelReasoningEffort = "Auto";
+                changed = true;
+            }
+        }
+        if (!hasBudgetVersionField || s.BudgetDefaultsVersion < 1)
+        {
+            if (s.MaxActionsPerTask is 10 or 20) s.MaxActionsPerTask = 40;
+            if (s.MaxProviderRequestsPerTask == 25) s.MaxProviderRequestsPerTask = 50;
+            if (s.MaxTaskDurationSeconds == 120) s.MaxTaskDurationSeconds = 300;
+            s.BudgetDefaultsVersion = 1;
+            changed = true;
+        }
+        return changed;
+    }
+
     public static KitecueSettings Load()
     {
         try
         {
             if (File.Exists(SettingsPath))
             {
-                var s = JsonSerializer.Deserialize<KitecueSettings>(File.ReadAllText(SettingsPath));
+                string raw = File.ReadAllText(SettingsPath);
+                bool hasBudgetVer = false;
+                try
+                {
+                    using var doc = JsonDocument.Parse(raw);
+                    hasBudgetVer = doc.RootElement.ValueKind == JsonValueKind.Object &&
+                                   doc.RootElement.TryGetProperty("BudgetDefaultsVersion", out _);
+                }
+                catch { }
+                var s = JsonSerializer.Deserialize<KitecueSettings>(raw);
                 if (s is not null)
                 {
                     // A retired provider must never silently send a request to a different service.
@@ -93,14 +127,13 @@ public static class SettingsStore
                         s.SpeakReplies = false;
                         s.VoiceSettingsVersion = 5;
                     }
-                    if (string.IsNullOrWhiteSpace(s.ModelReasoningEffort) ||
-                        s.ModelReasoningEffort.Equals("balanced", StringComparison.OrdinalIgnoreCase) ||
-                        s.ModelReasoningEffort.Equals("auto", StringComparison.OrdinalIgnoreCase))
-                    {
-                        s.ModelReasoningEffort = "Auto";
-                    }
+                    bool upgraded = ApplyOneTimeUpgrades(s, hasBudgetVer);
                     if (s.PermissionMode == SessionPermissionMode.AllowRoutineAcrossApps)
                         s.PermissionMode = SessionPermissionMode.SelectedApps;
+                    if (upgraded)
+                    {
+                        try { Save(s); } catch { }
+                    }
                     s.SessionRoutineAllowed = _routineGrant;
                     if (_routineGrant) s.PermissionMode = SessionPermissionMode.AllowRoutineAcrossApps;
                     return s;
@@ -114,6 +147,7 @@ public static class SettingsStore
     public static void Save(KitecueSettings settings)
     {
         settings.VoiceSettingsVersion = 5;
+        settings.BudgetDefaultsVersion = Math.Max(1, settings.BudgetDefaultsVersion);
         _routineGrant = settings.PermissionMode == SessionPermissionMode.AllowRoutineAcrossApps;
         var persisted = JsonSerializer.Deserialize<KitecueSettings>(JsonSerializer.Serialize(settings))!;
         persisted.SessionRoutineAllowed = false;

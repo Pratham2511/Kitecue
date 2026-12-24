@@ -140,7 +140,7 @@ public sealed partial class SettingsWindow : Window
         var actionsRow = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 6) };
         actionsRow.Children.Add(new TextBlock { Text = "Max actions per task:", VerticalAlignment = VerticalAlignment.Center, Width = 190 });
         var maxActBox = new WpfTextBox { Text = _settings.MaxActionsPerTask.ToString(), Width = 70, Background = _surface, Padding = new Thickness(5) };
-        maxActBox.TextChanged += (_, _) => { if (int.TryParse(maxActBox.Text, out int v) && v is >= 1 and <= 50) _settings.MaxActionsPerTask = v; };
+        maxActBox.TextChanged += (_, _) => { if (int.TryParse(maxActBox.Text, out int v) && v is >= 1 and <= 100) _settings.MaxActionsPerTask = v; };
         actionsRow.Children.Add(maxActBox);
         sp.Children.Add(actionsRow);
 

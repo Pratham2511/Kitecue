@@ -472,9 +472,9 @@ public partial class App
         }
 
         var budget = new DesktopAgentBudget(
-            MaxActionsPerTask: Math.Clamp(settings.MaxActionsPerTask, 1, 50),
-            MaxProviderRequests: Math.Clamp(settings.MaxProviderRequestsPerTask, 2, 60),
-            MaxTaskDurationSeconds: Math.Clamp(settings.MaxTaskDurationSeconds, 15, 300));
+            MaxActionsPerTask: Math.Clamp(settings.MaxActionsPerTask, 1, 100),
+            MaxProviderRequests: Math.Clamp(settings.MaxProviderRequestsPerTask, 2, 100),
+            MaxTaskDurationSeconds: Math.Clamp(settings.MaxTaskDurationSeconds, 15, 600));
 
         DesktopAgentResult result = resumePaused
             ? await _agent.ResumePausedTaskAsync(provider, modelId, profile, budget, userRequest.StartsWith("Continue from ", StringComparison.OrdinalIgnoreCase) ? userRequest[14..] : null, ct, requestedEffort)
