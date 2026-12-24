@@ -8,7 +8,8 @@ public sealed record DesktopToolSpec(
     string ParametersJsonSchema,
     bool IsReadOnly,
     bool AllowedInShowMode,
-    bool RequiresVision = false);
+    bool RequiresVision = false,
+    bool AllowedInAskMode = false);
 
 public sealed record ToolValidationResult(bool IsValid, string? Error);
 
@@ -49,6 +50,16 @@ public static class DesktopToolRegistry
             "Focus an existing window or launch a registered Windows application (e.g. Notepad, Calculator, File Explorer, Edge). Optional local folder_path for File Explorer or scratch_file for Notepad.",
             """{"type":"object","properties":{"app_name":{"type":"string"},"folder_path":{"type":"string"},"new_document":{"type":"boolean"}},"required":["app_name"],"additionalProperties":false}""",
             IsReadOnly: false, AllowedInShowMode: true),
+
+        new("browser_search",
+            "Search the web in the user's default browser using an encoded query (max 200 characters). Search only when you do not know the answer or the information is current. Never put screen content in a query unless the user asked for that.",
+            """{"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":200}},"required":["query"],"additionalProperties":false}""",
+            IsReadOnly: false, AllowedInShowMode: false, AllowedInAskMode: true),
+
+        new("open_url",
+            "Open an absolute http:// or https:// URL in the user's default browser.",
+            """{"type":"object","properties":{"url":{"type":"string","minLength":1,"maxLength":2048}},"required":["url"],"additionalProperties":false}""",
+            IsReadOnly: false, AllowedInShowMode: false),
 
         new("focus_window",
             "Bring an open window to the foreground by partial title, process name, or hwnd.",
@@ -195,7 +206,7 @@ public static class DesktopToolRegistry
     {
         IEnumerable<DesktopToolSpec> filtered = mode switch
         {
-            AssistantMode.Ask => AllSpecs.Where(s => s.IsReadOnly && s.Name is not ("point_to_element" or "highlight_element")),
+            AssistantMode.Ask => AllSpecs.Where(s => (s.IsReadOnly || s.AllowedInAskMode) && s.Name is not ("point_to_element" or "highlight_element")),
             AssistantMode.Show => AllSpecs.Where(s => s.AllowedInShowMode),
             _ => AllSpecs
         };
@@ -214,7 +225,7 @@ public static class DesktopToolRegistry
         if (spec is null)
             return new(false, $"Unknown tool '{toolName}'.");
 
-        if (mode == AssistantMode.Ask && !spec.IsReadOnly)
+        if (mode == AssistantMode.Ask && !spec.IsReadOnly && !spec.AllowedInAskMode)
             return new(false, $"Tool '{toolName}' is not allowed in ASK mode.");
 
         if (mode == AssistantMode.Show && !spec.AllowedInShowMode)
@@ -305,6 +316,31 @@ public static class DesktopToolRegistry
                 var value=doc.RootElement.GetProperty("text");
                 if(value.ValueKind!=JsonValueKind.String || value.GetString()!.Length>12000 || value.GetString()!.Contains('\0'))
                     return new(false,"Use a string up to 12000 characters.");
+            }
+            if (toolName == "browser_search")
+            {
+                var qEl = doc.RootElement.GetProperty("query");
+                if (qEl.ValueKind != JsonValueKind.String)
+                    return new(false, "Search query must be a string.");
+                string q = qEl.GetString()!.Trim();
+                if (q.Length == 0 || q.Length > 200)
+                    return new(false, "Search query must be between 1 and 200 characters.");
+                if (q.IndexOfAny(['\r', '\n', '\0']) >= 0)
+                    return new(false, "Search query cannot contain line breaks or control characters.");
+            }
+            if (toolName == "open_url")
+            {
+                var uEl = doc.RootElement.GetProperty("url");
+                if (uEl.ValueKind != JsonValueKind.String)
+                    return new(false, "URL must be a string.");
+                string rawUrl = uEl.GetString()!.Trim();
+                if (rawUrl.Length == 0 || rawUrl.Length > 2048 || rawUrl.IndexOfAny(['\r', '\n', '\0']) >= 0 ||
+                    !Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsedUri) ||
+                    !(parsedUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+                      parsedUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return new(false, "Only absolute http:// or https:// URLs are allowed.");
+                }
             }
             if (toolName == "scroll")
             {

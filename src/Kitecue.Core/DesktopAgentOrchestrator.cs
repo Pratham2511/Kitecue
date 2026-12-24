@@ -284,7 +284,22 @@ public sealed partial class DesktopAgentOrchestrator
     public PointerSpeed PointerSpeed { get; set; } = PointerSpeed.Balanced;
     public Func<ConfirmationRequest, CancellationToken, Task<bool>>? ConfirmationHandler { get; set; }
     public Func<string, string?, bool, CancellationToken, Task<WindowIdentity?>>? CustomAppLauncher { get; set; }
+    public Func<string, CancellationToken, Task<WindowIdentity?>>? OpenBrowserUrl { get; set; }
+    public Func<string>? GetDefaultBrowserProcessName { get; set; }
     public Action<string, string>? OnEffortRejected { get; set; }
+
+    public static string BuildSearchUrl(string query) =>
+        $"https://www.google.com/search?q={Uri.EscapeDataString(query.Trim())}";
+
+    public static bool IsKnownBrowserProcess(string? procName, string? defaultBrowser = null)
+    {
+        if (string.IsNullOrWhiteSpace(procName)) return false;
+        string trimmed = procName.Trim();
+        if (!string.IsNullOrWhiteSpace(defaultBrowser) &&
+            trimmed.Equals(defaultBrowser.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+        return trimmed.ToLowerInvariant() is "msedge" or "chrome" or "firefox" or "brave" or "opera" or "vivaldi" or "arc" or "waterfox" or "zen" or "iexplore";
+    }
 
     public static AssistantMode InferMode(string userText, AssistantMode? manualOverride)
     {
@@ -518,6 +533,7 @@ public sealed partial class DesktopAgentOrchestrator
                     "edit_timeline"=>EditTimeline!=null && TimelineInfo!=null,
                     "draw_chart"=>DisplayChart!=null,
                     "place_note"=>PlaceNote!=null,
+                    "browser_search" or "open_url"=>OpenBrowserUrl!=null,
                     _=>true
                 }).ToArray();
             string baseSystemPrompt = BuildSystemPrompt(mode, capabilities.CanUseVision, useTools);
@@ -1117,7 +1133,7 @@ public sealed partial class DesktopAgentOrchestrator
             }
         }
 
-        if (targetWin is not null && IsKitecueOwnChrome(targetWin) && call.Name is not ("list_windows" or "open_application" or "focus_window"))
+        if (targetWin is not null && IsKitecueOwnChrome(targetWin) && call.Name is not ("list_windows" or "open_application" or "focus_window" or "browser_search" or "open_url"))
             return Fail("Select an application outside Kitecue.");
         if (targetEl != null && targetWin != null && elementSourceWindow?.MatchesSameWindow(targetWin) != true)
             return Fail("Inspect the target again before using its controls.");
@@ -1128,16 +1144,26 @@ public sealed partial class DesktopAgentOrchestrator
             if (targetWin == null) return Fail("Window unavailable.");
         }
         // Policy + Consequential Action Check
+        // browser_search / open_url are ALWAYS evaluated against the default browser, never whichever app happened to be open before.
+        WindowIdentity? policyWindow = targetWin;
+        if (call.Name is "browser_search" or "open_url")
+        {
+            string defaultBrowser = GetDefaultBrowserProcessName?.Invoke() ?? "msedge";
+            var openWins = await _uia.ListTopLevelWindowsAsync(ct).ConfigureAwait(false);
+            policyWindow = openWins.FirstOrDefault(w => !IsKitecueOwnChrome(w) && w.ProcessName.Equals(defaultBrowser, StringComparison.OrdinalIgnoreCase))
+                ?? openWins.FirstOrDefault(w => !IsKitecueOwnChrome(w) && IsKnownBrowserProcess(w.ProcessName, defaultBrowser))
+                ?? new WindowIdentity(0, 0, DateTimeOffset.MinValue, defaultBrowser, "Default Browser", default, false, false);
+        }
         var snap = _reducer.GetSnapshot();
-        string? hotkeyOrText = GetString(args, "keys") ?? GetString(args, "text");
-        var decision = _policy.EvaluateDesktopTool(call.Name, hotkeyOrText, targetWin, targetEl, snap, hasFreshUserConfirmation: false);
+        string? hotkeyOrText = GetString(args, "keys") ?? GetString(args, "text") ?? GetString(args, "url") ?? GetString(args, "query");
+        var decision = _policy.EvaluateDesktopTool(call.Name, hotkeyOrText, policyWindow, targetEl, snap, hasFreshUserConfirmation: false);
         if (!decision.Allowed)
         {
             if (decision.RequiresFreshConfirmation && ConfirmationHandler is not null)
             {
-                EmitStatus(DesktopAgentState.WaitingForUser, decision.Reason, targetWin?.Title);
+                EmitStatus(DesktopAgentState.WaitingForUser, decision.Reason, policyWindow?.Title);
                 bool approved = await ConfirmationHandler(
-                    new ConfirmationRequest(call.Name, decision.Reason, targetEl?.Name ?? targetWin?.Title ?? call.Name),
+                    new ConfirmationRequest(call.Name, decision.Reason, targetEl?.Name ?? policyWindow?.Title ?? call.Name),
                     ct).ConfigureAwait(false);
 
                 if (!approved)
@@ -1148,8 +1174,8 @@ public sealed partial class DesktopAgentOrchestrator
                         JsonSerializer.Serialize(new { ok = false, blocked = true, reason = decision.Reason }));
                 }
                 // User explicitly approved this specific action or granted session routine access
-                if (decision.Risk == RiskLevel.RoutineAction && targetWin is not null && _policy.PermissionMode == SessionPermissionMode.SelectedApps)
-                    _policy.AllowRoutineForSessionApps(targetWin.ProcessName);
+                if (decision.Risk == RiskLevel.RoutineAction && policyWindow is not null && _policy.PermissionMode == SessionPermissionMode.SelectedApps)
+                    _policy.AllowRoutineForSessionApps(policyWindow.ProcessName);
             }
             else if (decision.RequiresFreshConfirmation)
             {
@@ -1244,6 +1270,68 @@ public sealed partial class DesktopAgentOrchestrator
                     .ToList();
                 return Ok($"Found {matches.Count} matching elements.",
                     DesktopObservationService.WrapUntrustedObservation(JsonSerializer.Serialize(new { query, count = matches.Count, matches })));
+            }
+
+            case "browser_search":
+            case "open_url":
+            {
+                if (OpenBrowserUrl is null)
+                    return Fail("Browser navigation is not configured.");
+
+                string targetUrl;
+                if (call.Name == "browser_search")
+                {
+                    string query = (GetString(args, "query") ?? "").Trim();
+                    if (query.Length == 0 || query.Length > 200)
+                        return Fail("Search query must be between 1 and 200 characters.");
+                    targetUrl = BuildSearchUrl(query);
+                }
+                else
+                {
+                    string rawUrl = (GetString(args, "url") ?? "").Trim();
+                    if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) ||
+                        !(uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+                          uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return Fail("Only absolute http:// or https:// URLs are allowed.");
+                    }
+                    targetUrl = uri.AbsoluteUri;
+                }
+
+                string defaultBrowser = GetDefaultBrowserProcessName?.Invoke() ?? "msedge";
+                var launchedBrowser = await OpenBrowserUrl(targetUrl, ct).ConfigureAwait(false);
+                var fg = await _uia.GetForegroundWindowAsync(ct).ConfigureAwait(false);
+                bool browserInFront = fg is not null && !IsKitecueOwnChrome(fg) && IsKnownBrowserProcess(fg.ProcessName, defaultBrowser);
+                if (!browserInFront && launchedBrowser is not null && IsKnownBrowserProcess(launchedBrowser.ProcessName, defaultBrowser))
+                {
+                    await _uia.FocusWindowAsync(launchedBrowser, ct).ConfigureAwait(false);
+                    await Task.Delay(150, ct).ConfigureAwait(false);
+                    fg = await _uia.GetForegroundWindowAsync(ct).ConfigureAwait(false);
+                    browserInFront = fg is not null && !IsKitecueOwnChrome(fg) && IsKnownBrowserProcess(fg.ProcessName, defaultBrowser);
+                }
+
+                if (!browserInFront || fg is null)
+                {
+                    return new ToolExecutionOutcome(false, false, false, false, false, false,
+                        "Launched the URL, but could not confirm a browser window came to the front.",
+                        JsonSerializer.Serialize(new { ok = false, verified = false, url = targetUrl, foreground = fg?.ProcessName }));
+                }
+
+                setActiveTarget(fg);
+                ObservationSnapshot? postObs = null;
+                for (int attempt = 0; attempt < 5; attempt++)
+                {
+                    postObs = await _observer.ObserveWindowAsync(fg, forceFresh: true, ct: ct).ConfigureAwait(false);
+                    if (postObs is not null && postObs.Ui.Elements.Count >= 8) break;
+                    await Task.Delay(250, ct).ConfigureAwait(false);
+                }
+
+                string fallback = JsonSerializer.Serialize(new { ok = true, verified = true, url = targetUrl, title = fg.Title, process = fg.ProcessName });
+                return new ToolExecutionOutcome(true, true, false, false, false, false,
+                    call.Name == "browser_search" ? $"Opened search in {fg.ProcessName}." : $"Opened URL in {fg.ProcessName}.",
+                    screenTracker is not null
+                        ? screenTracker.FormatActionObservation(postObs, fallback)
+                        : DesktopObservationService.WrapUntrustedObservation(postObs?.CompactJson ?? fallback));
             }
 
             case "open_application":
@@ -1902,9 +1990,9 @@ public sealed partial class DesktopAgentOrchestrator
 
         sb.AppendLine(mode switch
         {
-            AssistantMode.Ask => "Current mode: ASK. Answer the user's question concisely. You may call read-only inspection tools if needed to inspect the current window, then answer directly.",
+            AssistantMode.Ask => "Current mode: ASK. Answer the user's question concisely. You may call read-only inspection tools if needed to inspect the current window, then answer directly. Use browser_search ONLY when you do not know the answer or the information is current/live; never put screen content in a query unless the user asked for that.",
             AssistantMode.Show => "Current mode: SHOW. Explain visually with draw_chart or place_note, or point_to_element/highlight_element for existing controls. Do not modify other apps.",
-            _ => "Current mode: DO. Operate the real Windows desktop using the provided tools to complete the user's request. Inspect before acting, prefer semantic element_id actions over coordinate clicks, verify once after the FINAL action of a task (or when unsure), and call finish_task with a short factual confirmation only after observing verified evidence."
+            _ => "Current mode: DO. Operate the real Windows desktop using the provided tools to complete the user's request. Inspect before acting, prefer semantic element_id actions over coordinate clicks, use browser_search or open_url directly for web searches and URLs (never put screen content in a search query unless the user asked for that), verify once after the FINAL action of a task (or when unsure), and call finish_task with a short factual confirmation only after observing verified evidence."
         });
 
         if (visionCapable)
@@ -1936,6 +2024,8 @@ public sealed partial class DesktopAgentOrchestrator
         "capture_window" => "Capturing window screenshot…",
         "find_element" => "Searching window controls…",
         "open_application" => "Opening application…",
+        "browser_search" => "Searching in browser…",
+        "open_url" => "Opening page in browser…",
         "focus_window" => "Switching window…",
         "point_to_element" or "highlight_element" => "Pointing to target…",
         "click_element" or "double_click" or "right_click" => "Clicking target control…",

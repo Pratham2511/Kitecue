@@ -64,6 +64,9 @@ public partial class App
         _agent.WaitForSpeechAsync = ct => _voice?.WaitForSpeechAsync(ct) ?? Task.CompletedTask;
         _agent.CustomAppLauncher = (app, folder, newDoc, ct) =>
             launcher.LaunchSafeWithTargetAsync(app, folder, newDoc, uia, ct);
+        _agent.OpenBrowserUrl = (url, ct) =>
+            launcher.OpenUrlInDefaultBrowserAsync(url, uia, ct);
+        _agent.GetDefaultBrowserProcessName = AppDiscoveryLauncher.GetDefaultBrowserProcessName;
 
         _agentObserver.ScreenSharingChanged += (sharing, detail) =>
             Dispatcher.BeginInvoke(() => { if (!sharing || _turn?.IsCancellationRequested == false) _controlStrip?.SetScreenSharing(sharing, detail); });

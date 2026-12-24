@@ -524,6 +524,112 @@ public sealed class DesktopAgentTests
         Assert.Contains("\"skipped\":true", toolOutputs[3].Text);
     }
 
+    [Fact]
+    public async Task DirectSearch_ValidatesUrlsAndQueries_ChecksPolicyAgainstBrowser_AllowsSearchInAskMode_AndVerifiesForeground()
+    {
+        // Validation rules: only absolute http/https, query max 200, ASK allows browser_search but NOT open_url
+        Assert.True(DesktopToolRegistry.ValidateArguments("browser_search", """{"query":"weather in Mumbai"}""", AssistantMode.Ask, false).IsValid);
+        Assert.False(DesktopToolRegistry.ValidateArguments("open_url", """{"url":"https://example.com"}""", AssistantMode.Ask, false).IsValid);
+        Assert.True(DesktopToolRegistry.ValidateArguments("open_url", """{"url":"https://example.com/path?a=1"}""", AssistantMode.Do, false).IsValid);
+        Assert.False(DesktopToolRegistry.ValidateArguments("open_url", """{"url":"file:///C:/Windows/win.ini"}""", AssistantMode.Do, false).IsValid);
+        Assert.False(DesktopToolRegistry.ValidateArguments("open_url", """{"url":"javascript:alert(1)"}""", AssistantMode.Do, false).IsValid);
+        Assert.False(DesktopToolRegistry.ValidateArguments("browser_search", JsonSerializer.Serialize(new { query = new string('x', 201) }), AssistantMode.Do, false).IsValid);
+        Assert.Contains(DesktopToolRegistry.GetToolsForMode(AssistantMode.Ask, false), t => t.Name == "browser_search");
+        Assert.DoesNotContain(DesktopToolRegistry.GetToolsForMode(AssistantMode.Ask, false), t => t.Name == "open_url");
+        Assert.Equal("https://www.google.com/search?q=weather%20in%20Mumbai%20%26%20Pune", DesktopAgentOrchestrator.BuildSearchUrl("weather in Mumbai & Pune"));
+
+        // Policy check must be against the BROWSER (msedge), NOT whatever app was open before (Notepad)!
+        var clock = new FakeClock();
+        var notepadWin = new WindowIdentity(10, 100, clock.UtcNow, "Notepad", "Notes.txt - Notepad", new RectD(0, 0, 800, 600), true, false);
+        var edgeWin = new WindowIdentity(20, 200, clock.UtcNow, "msedge", "weather in Mumbai - Search - Microsoft Edge", new RectD(0, 0, 1200, 800), true, false);
+        using var uia = new SwitchableWindowUia(notepadWin);
+        var reducer = new SessionReducer(clock);
+        var policy = new AuthorityPolicy();
+        // Allow ONLY msedge (Notepad is NOT allowed!)
+        policy.SetPermissionMode(SessionPermissionMode.SelectedApps, ["msedge"]);
+        var observer = new DesktopObservationService(uia, null, new StubOverlay(), reducer);
+        var orchestrator = new DesktopAgentOrchestrator(
+            uia, new StubInput(), new StubLauncher(notepadWin), new StubOverlay(), observer, policy, reducer,
+            new AgentConversationMemory(), new InterruptionController(), () => [], clock);
+        orchestrator.GetDefaultBrowserProcessName = () => "msedge";
+        string? launchedUrl = null;
+        bool bringBrowserForward = true;
+        orchestrator.OpenBrowserUrl = (url, _) =>
+        {
+            launchedUrl = url;
+            if (bringBrowserForward) uia.Foreground = edgeWin;
+            return Task.FromResult<WindowIdentity?>(bringBrowserForward ? edgeWin : null);
+        };
+
+        var caps = new ModelCapabilityProfile("stub", "m",
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.VerifiedForRole,
+            CapabilityStatus.VerifiedForRole, CapabilityStatus.Unavailable,
+            CapabilityStatus.VerifiedForRole, "text+tools");
+
+        // 1. Browser comes to front -> allowed despite Notepad being open, sets target, verified=true
+        int t1 = 0;
+        var p1 = new ScriptedTurnProvider(_ =>
+        {
+            t1++;
+            return t1 == 1
+                ? [new ProviderStreamEvent("tool_call", ToolCallId: "s1", ToolName: "browser_search", ToolArgumentsJson: """{"query":"weather in Mumbai"}"""), new ProviderStreamEvent("done")]
+                : [new ProviderStreamEvent("tool_call", ToolCallId: "f1", ToolName: "finish_task", ToolArgumentsJson: """{"summary":"Opened weather search.","verified":true}"""), new ProviderStreamEvent("done")];
+        });
+        var res1 = await orchestrator.RunTaskAsync(p1, "m", caps, "Search for the weather in Mumbai",
+            externalCt: TestContext.Current.CancellationToken);
+        Assert.True(res1.Succeeded);
+        Assert.True(res1.Verified);
+        Assert.Equal("https://www.google.com/search?q=weather%20in%20Mumbai", launchedUrl);
+        Assert.Equal(edgeWin.Title, res1.TargetWindowTitle);
+
+        // 2. Browser does NOT come to front -> NOT verified!
+        uia.Foreground = notepadWin;
+        bringBrowserForward = false;
+        int t2 = 0;
+        var p2 = new ScriptedTurnProvider(_ =>
+        {
+            t2++;
+            return t2 == 1
+                ? [new ProviderStreamEvent("tool_call", ToolCallId: "s2", ToolName: "open_url", ToolArgumentsJson: """{"url":"https://example.com"}"""), new ProviderStreamEvent("done")]
+                : [new ProviderStreamEvent("tool_call", ToolCallId: "f2", ToolName: "finish_task", ToolArgumentsJson: """{"summary":"Opened.","verified":true}"""), new ProviderStreamEvent("done")];
+        });
+        var res2 = await orchestrator.RunTaskAsync(p2, "m", caps, "Open example.com",
+            externalCt: TestContext.Current.CancellationToken);
+        Assert.False(res2.Verified);
+
+        // 3. Browser denied by policy even when Notepad IS allowed -> blocked!
+        policy.SetPermissionMode(SessionPermissionMode.SelectedApps, ["Notepad"]);
+        uia.Foreground = notepadWin;
+        bringBrowserForward = true;
+        launchedUrl = null;
+        var p3 = new ScriptedTurnProvider(_ =>
+            [new ProviderStreamEvent("tool_call", ToolCallId: "s3", ToolName: "browser_search", ToolArgumentsJson: """{"query":"news"}"""), new ProviderStreamEvent("done")]);
+        var res3 = await orchestrator.RunTaskAsync(p3, "m", caps, "Search for news",
+            externalCt: TestContext.Current.CancellationToken);
+        Assert.True(res3.Paused || !res3.Succeeded);
+        Assert.Null(launchedUrl);
+    }
+
+    private sealed class SwitchableWindowUia(WindowIdentity initial) : IUiaBroker
+    {
+        public WindowIdentity Foreground { get; set; } = initial;
+        public Task<WindowIdentity?> GetForegroundWindowAsync(CancellationToken ct) => Task.FromResult<WindowIdentity?>(Foreground);
+        public Task<IReadOnlyList<WindowIdentity>> ListTopLevelWindowsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<WindowIdentity>>([Foreground]);
+        public Task<UiObservation?> ObserveWindowAsync(WindowIdentity w, long id, CancellationToken ct) =>
+            Task.FromResult<UiObservation?>(new UiObservation(id, DateTimeOffset.UtcNow, TimeSpan.Zero, w,
+                [new UiElementInfo("e1", "Text", w.Title, "title", new RectD(10, 10, 400, 30), true, false, false, false, w.Title, [], 1)], false, null));
+        public Task<bool> InvokeAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> SetValueAsync(WindowIdentity w, UiElementInfo t, string v, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> ToggleAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> SelectAsync(WindowIdentity w, UiElementInfo t, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> ScrollAsync(WindowIdentity w, UiElementInfo t, int v, CancellationToken ct) => Task.FromResult(true);
+        public Task<string?> ReadElementValueOrNameAsync(WindowIdentity w, string a, CancellationToken ct) => Task.FromResult<string?>(w.Title);
+        public Task<bool> FocusWindowAsync(WindowIdentity w, CancellationToken ct) => Task.FromResult(true);
+        public Task<bool> HitTestPointBelongsToWindowAsync(PointD p, WindowIdentity w, CancellationToken ct) => Task.FromResult(true);
+        public void Dispose() { }
+    }
+
     private sealed class DynamicStubUia(WindowIdentity win) : IUiaBroker
     {
         public List<string> InvokedNames { get; } = [];
